@@ -1,0 +1,95 @@
+//
+//  AboutView.swift
+//  松果字体（基于 lara-f2，AGPL-3.0）
+//  第三页：关于
+//
+
+import SwiftUI
+
+struct AboutView: View {
+    @EnvironmentObject private var mgr: laramgr
+    @State private var showLogs = false
+    @ObservedObject private var config = AppConfigStore.shared
+
+    private var versionText: String {
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+        let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+        return "\(v) (\(b))"
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 14) {
+                        Image("AppIconPreview")
+                            .resizable()
+                            .frame(width: 56, height: 56)
+                            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(AppConfig.appName).font(.title3.bold())
+                            Text(AppConfig.maker).foregroundColor(.secondary)
+                            Text("版本 \(versionText)").font(.caption).foregroundColor(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    Label("公众号：松果应用坞", systemImage: "bubble.left.and.bubble.right")
+                    Link(destination: URL(string: AppConfig.repoURL)!) {
+                        Label("github.com/eleven-nex/songguo-font", systemImage: "link")
+                    }
+                }
+
+                Section("使用说明") {
+                    Label("先在「初始化」页一键初始化", systemImage: "1.circle")
+                    Label("再到「字体库」选字体，点应用自动注销生效", systemImage: "2.circle")
+                    Label("想换回原字体，点「恢复原字体」", systemImage: "3.circle")
+                    Label("重启手机后字体自动恢复，不伤机", systemImage: "arrow.counterclockwise")
+                }
+
+                Section("注意事项") {
+                    Text("支持 \(config.supportedIOS)，且需有对应机型的偏移配置；不支持的设备不会强行运行。")
+                    Text("初始化是实验性功能，极少数情况可能崩溃重启，重启后恢复原样。")
+                    Text("本地导入的字体需为处理好的 .ttf / .otf / .ttc；生僻字可能回退系统字体。")
+                    Text("键盘、表情符号及个别指定系统字体的界面可能换不到，属正常现象。")
+                }
+                .font(.subheadline)
+
+                Section {
+                    ForEach(config.supportedDevices, id: \.self) { device in
+                        Label(device, systemImage: device.contains("iPad") ? "ipad" : "iphone")
+                    }
+                } header: {
+                    Text("支持的机型")
+                } footer: {
+                    Text("实际以偏移配置覆盖为准：初始化页显示「支持」即可用；没有配置的机型/构建不会运行。")
+                }
+
+                Section("开源致谢") {
+                    Text("本 App 基于开源项目 lara-f2 修改，仅保留字体更换功能。")
+                    Link(destination: URL(string: AppConfig.repoURL)!) {
+                        Label("松果字体仓库", systemImage: "link")
+                    }
+                    Link(destination: URL(string: AppConfig.upstreamRepoURL)!) {
+                        Label("lara-f2 原仓库", systemImage: "link")
+                    }
+                    Text("遵循 GNU AGPL-3.0 协议，源码公开，LICENSE 见仓库根目录。偏移配置由上游签名，本 App 仅镜像托管并校验签名。")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                }
+
+                Section {
+                    Button {
+                        showLogs = true
+                    } label: {
+                        Label("查看日志", systemImage: "terminal")
+                    }
+                }
+            }
+            .task { await config.fetch() }
+            .navigationTitle("关于")
+            .sheet(isPresented: $showLogs) {
+                LogsView(logger: globallogger)
+            }
+        }
+    }
+}
