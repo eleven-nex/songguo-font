@@ -48,7 +48,7 @@ enum FontConverter {
     private static func cachedConverted(_ source: URL) -> URL? {
         let base = source.deletingPathExtension().lastPathComponent
         let ext = source.pathExtension.isEmpty ? "ttf" : source.pathExtension
-        let cache = cacheDir.appendingPathComponent("\(base)-conv2.\(ext)")
+        let cache = cacheDir.appendingPathComponent("\(base)-conv3.\(ext)")
         if isFresh(cache, than: source) { return cache }
         guard let data = try? Data(contentsOf: source),
               let patched = patchWidths(data) else {
@@ -67,7 +67,7 @@ enum FontConverter {
 
     private static func cachedGeneratedPingFang(from sfui: URL) -> URL? {
         let base = sfui.deletingPathExtension().lastPathComponent
-        let cache = cacheDir.appendingPathComponent("\(base)-PingFangUI-conv2.ttc")
+        let cache = cacheDir.appendingPathComponent("\(base)-PingFangUI-conv3.ttc")
         if isFresh(cache, than: sfui) { return cache }
         guard let data = try? Data(contentsOf: sfui),
               let ttc = makePingFangTTC(from: data) else {
@@ -274,10 +274,10 @@ enum FontConverter {
             var digitAdvance: Int? = nil
             let digitGids = (0x30...0x39).compactMap { cmap[$0] }
             if !digitGids.isEmpty {
-                let desired = digitGids.compactMap { glyphBBoxWidth($0) }.map { Double($0) / 0.72 }.max() ?? 0
+                let desired = digitGids.compactMap { glyphBBoxWidth($0) }.map { Double($0) / 0.78 }.max() ?? 0
                 let oldMax = digitGids.map { advance($0) }.max() ?? 0
                 if desired > Double(oldMax), oldMax > 0 {
-                    digitAdvance = Int(min(desired, Double(oldMax) * 1.6).rounded())
+                    digitAdvance = Int(min(desired, Double(oldMax) * 1.8).rounded())
                 }
             }
             var maxAdvance = 0
@@ -288,14 +288,20 @@ enum FontConverter {
                 guard old > 0 else { continue }
                 var new: Int? = nil
                 if isCJK(cp) {
-                    if factor < 0.999 { new = max(1, Int((Double(old) * factor).rounded())) }
+                    if gid < nH, let w = glyphBBoxWidth(gid) {
+                        // 独立条目按字形宽逐字收紧：目标字形占字宽 0.98
+                        let desired = Double(w) / 0.98
+                        new = max(1, Int(min(max(desired, Double(old) * 0.60), Double(old) * 0.92).rounded()))
+                    } else if factor < 0.999 {
+                        new = max(1, Int((Double(old) * factor).rounded()))
+                    }
                 } else if (0x21...0x24F).contains(cp), gid < nH {
                     if (0x30...0x39).contains(cp), let digitAdvance {
                         new = digitAdvance
                     } else if let w = glyphBBoxWidth(gid) {
-                        let desired = Double(w) / 0.72
+                        let desired = Double(w) / 0.78
                         if desired > Double(old) {
-                            new = Int(min(desired, Double(old) * 1.6).rounded())
+                            new = Int(min(desired, Double(old) * 1.8).rounded())
                         }
                     }
                 }
@@ -318,14 +324,22 @@ enum FontConverter {
             touchedTables.append(hmtx)
             touchedTables.append(hhea)
         }
-        // 抹掉 trak/GPOS/kern 表标签：原 SFUI 的 tracking/kerning 会在
-        // 字宽修正之上再叠加，实机表现为英文数字贴一块。
+        // 抹掉原 SFUI 的可变字体/tracking 表标签：fvar/avar/gvar/STAT/meta
+        // 是原 SF 的可变轴（wdth/opsz/wght），字形已换成静态字体后系统仍按
+        // 可变轴缩放字距，实机表现为中文分太开、英文数字贴一块；
+        // trak/GPOS/kern 的 tracking/kerning 也会在字宽修正之上再叠加。
+        var stripped = 0
         for face in faceList {
-            for t in ["trak", "GPOS", "kern"] {
+            for t in ["trak", "GPOS", "kern", "fvar", "avar", "gvar", "STAT", "meta", "MERG"] {
                 if let table = face.tables[t] {
-                    data.replaceSubrange(table.entry..<(table.entry + 4), with: Array("zzzz".utf8))
+                    let dummy = Array(String(format: "zz%02d", stripped % 100).utf8)
+                    data.replaceSubrange(table.entry..<(table.entry + 4), with: dummy)
+                    stripped += 1
                 }
             }
+        }
+        if stripped > 0 {
+            laramgr.shared.logmsg("[font-conv] 已移除可变/tracking表 \(stripped) 个")
         }
         guard !patchedEntries.isEmpty else { return data }
         for (offset, new) in patchedEntries { putU16(&data, offset, new) }

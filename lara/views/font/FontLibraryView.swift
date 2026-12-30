@@ -183,6 +183,7 @@ struct FontLibraryView: View {
     @State private var customfonts: [importedfont] = load()
     @StateObject private var indexStore = FontSourceIndexStore()
     @State private var selectedTarget: styletarget = .standard
+    @State private var applyingLocal: String?
     @State private var resultMessage: String?
     @State private var showAddManual = false
     @State private var manualURL = ""
@@ -266,7 +267,7 @@ struct FontLibraryView: View {
                                 Text(font.name)
                                     .font(viewfontfile(path: font.path, size: 17))
                                 Spacer()
-                                Button("应用") {
+                                Button {
                                     if !FileManager.default.fileExists(atPath: font.path) {
                                         mgr.logmsg("custom font missing: \(font.name)")
                                         customfonts.removeAll { $0.name == font.name }
@@ -275,19 +276,36 @@ struct FontLibraryView: View {
                                         return
                                     }
                                     let url = URL(fileURLWithPath: font.path)
-                                    // 本地导入也自动转换字宽；全局范围时生成苹方槽双覆写，中文一起生效。
-                                    let result: (ok: Bool, message: String)
-                                    if selectedTarget == .standard {
+                                    let target = selectedTarget
+                                    let name = font.name
+                                    applyingLocal = name
+                                    mgr.logmsg("[font-conv] local apply \(name) 开始后台转换")
+                                    Task.detached(priority: .userInitiated) {
                                         let converted = FontConverter.convert(sfui: url, pingfang: nil)
-                                        result = FontOverwriteSafety.backupAndOverwriteDual(mgr: mgr, sfuiURL: converted.sfui, pingfangURL: converted.pingfang)
-                                    } else {
-                                        let converted = FontConverter.convert(sfui: url, pingfang: nil)
-                                        result = FontOverwriteSafety.backupAndOverwrite(mgr: mgr, target: selectedTarget.path, sourceURL: converted.sfui)
+                                        await MainActor.run {
+                                            let result: (ok: Bool, message: String)
+                                            if target == .standard {
+                                                result = FontOverwriteSafety.backupAndOverwriteDual(mgr: mgr, sfuiURL: converted.sfui, pingfangURL: converted.pingfang)
+                                            } else {
+                                                result = FontOverwriteSafety.backupAndOverwrite(mgr: mgr, target: target.path, sourceURL: converted.sfui)
+                                            }
+                                            applyingLocal = nil
+                                            if result.ok { mgr.logmsg("font changed to \(name)") } else { mgr.logmsg("font overwrite refused: \(result.message)") }
+                                            resultMessage = result.ok ? "已换成「\(name)」，正在注销桌面生效。" : result.message
+                                            if result.ok { mgr.respring() }
+                                        }
                                     }
-                                    if result.ok { mgr.logmsg("font changed to \(font.name)") } else { mgr.logmsg("font overwrite refused: \(result.message)") }
-                                    resultMessage = result.ok ? "已换成「\(font.name)」，正在注销桌面生效。" : result.message
-                                    if result.ok { mgr.respring() }
+                                } label: {
+                                    if applyingLocal == font.name {
+                                        HStack(spacing: 4) {
+                                            ProgressView().scaleEffect(0.8)
+                                            Text("转换中")
+                                        }
+                                    } else {
+                                        Text("应用")
+                                    }
                                 }
+                                .disabled(applyingLocal != nil)
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.small)
                             }
@@ -555,6 +573,11 @@ struct repofontrow: View {
                             Text("下载中…").font(.caption).foregroundColor(.secondary)
                         }
                     }
+                } else if applying {
+                    HStack(spacing: 6) {
+                        ProgressView().scaleEffect(0.8)
+                        Text("转换字体中，请稍等…").font(.caption).foregroundColor(.secondary)
+                    }
                 } else if downloaded {
                     Label("已下载", systemImage: "checkmark.circle.fill")
                         .font(.caption).foregroundColor(.green)
@@ -566,7 +589,10 @@ struct repofontrow: View {
                     apply()
                 } label: {
                     if applying {
-                        ProgressView().scaleEffect(0.8)
+                        HStack(spacing: 4) {
+                            ProgressView().scaleEffect(0.8)
+                            Text("转换中")
+                        }
                     } else {
                         Text("应用")
                     }
@@ -657,21 +683,26 @@ struct repofontrow: View {
     @MainActor
     private func apply() {
         guard !applying, downloaded else { return }
-        applying = true
         guard let localurl = localfonturl(repo: repo, font: font) else {
-            applying = false
             resultMessage = "字体文件不见了，重新下载再试。"
             return
         }
-        // 应用前自动转换字宽（中文收紧/英文数字放宽）；无苹方文件时现场生成双槽位。
-        mgr.logmsg("[font-conv] apply \(font.name) 开始转换")
-        let converted = FontConverter.convert(sfui: localurl, pingfang: localpingfangurl(repo: repo, font: font))
-        mgr.logmsg("[font-conv] apply \(font.name) sfui=\(converted.sfui.lastPathComponent) pingfang=\(converted.pingfang?.lastPathComponent ?? "nil")")
-        let result = FontOverwriteSafety.backupAndOverwriteDual(mgr: mgr, sfuiURL: converted.sfui, pingfangURL: converted.pingfang)
-        applying = false
-        if result.ok { mgr.logmsg("font changed to \(font.name)") } else { mgr.logmsg("font overwrite refused: \(result.message)") }
-        resultMessage = result.ok ? "已换成「\(font.name)」，正在注销桌面生效。" : result.message
-        if result.ok { mgr.respring() }
+        applying = true
+        let pingfang = localpingfangurl(repo: repo, font: font)
+        let name = font.name
+        // 转换放后台线程，界面显示「转换中」不卡；覆写回主线程做。
+        mgr.logmsg("[font-conv] apply \(name) 开始后台转换")
+        Task.detached(priority: .userInitiated) {
+            let converted = FontConverter.convert(sfui: localurl, pingfang: pingfang)
+            await MainActor.run {
+                mgr.logmsg("[font-conv] apply \(name) sfui=\(converted.sfui.lastPathComponent) pingfang=\(converted.pingfang?.lastPathComponent ?? "nil")")
+                let result = FontOverwriteSafety.backupAndOverwriteDual(mgr: mgr, sfuiURL: converted.sfui, pingfangURL: converted.pingfang)
+                applying = false
+                if result.ok { mgr.logmsg("font changed to \(name)") } else { mgr.logmsg("font overwrite refused: \(result.message)") }
+                resultMessage = result.ok ? "已换成「\(name)」，正在注销桌面生效。" : result.message
+                if result.ok { mgr.respring() }
+            }
+        }
     }
 }
 
