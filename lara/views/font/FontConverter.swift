@@ -48,7 +48,7 @@ enum FontConverter {
     private static func cachedConverted(_ source: URL) -> URL? {
         let base = source.deletingPathExtension().lastPathComponent
         let ext = source.pathExtension.isEmpty ? "ttf" : source.pathExtension
-        let cache = cacheDir.appendingPathComponent("\(base)-conv7.\(ext)")
+        let cache = cacheDir.appendingPathComponent("\(base)-conv8.\(ext)")
         if isFresh(cache, than: source) { return cache }
         guard let data = try? Data(contentsOf: source),
               let patched = patchWidths(data) else {
@@ -67,7 +67,7 @@ enum FontConverter {
 
     private static func cachedGeneratedPingFang(from sfui: URL) -> URL? {
         let base = sfui.deletingPathExtension().lastPathComponent
-        let cache = cacheDir.appendingPathComponent("\(base)-PingFangUI-conv7.ttc")
+        let cache = cacheDir.appendingPathComponent("\(base)-PingFangUI-conv8.ttc")
         if isFresh(cache, than: sfui) { return cache }
         guard let data = try? Data(contentsOf: sfui),
               let generated = makePingFangTTC(from: data) else {
@@ -405,10 +405,35 @@ enum FontConverter {
         }
         // SFUI 不删表：1.1.6 正规重建删可变表仍被 CoreText 拒，
         // 英文数字回退原字体。只改 hmtx 字宽，表结构原样保留
-        // （1.1.4 英文有效就是这个状态）。trak 会叠加 tracking，
-        // 仅当改名后表目录仍按标签有序时才改名禁用（1.1.5 改名
-        // 乱序导致二分查找落空、SFUI 失效），否则保留不动。
+        // （1.1.4 英文有效就是这个状态）。
+        // trak 是英文数字重叠的真凶（1.2.0 本地逐字节模拟确认
+        // hmtx 写入无误：包图小白 P advance 119->142/256em）：
+        // trak 值是原 SF 在 UPM 2048 下的 tracking（17pt 时
+        // track0=-52，约 -0.025em），文件 UPM 已改成 256/1000
+        // 但 trak 值没缩放，系统按 -52/256≈-0.2em 叠加，
+        // pitch 被压到字形宽以下造成重叠。1.1.7 起改名禁用
+        // trak 实机仍重叠，故数值清零 + 改名双保险：清零后
+        // 无论系统是否还认这张表，tracking 都为 0。
         if !isTTC, let face = faceList.first, let trak = face.tables["trak"] {
+            var zeroed = 0
+            // trak 头：version(4) format(2) horizOffset(2) vertOffset(2)
+            for trackDataOffset in [u16(data, trak.offset + 6), u16(data, trak.offset + 8)] where trackDataOffset > 0 {
+                let base = trak.offset + trackDataOffset
+                guard base + 8 <= trak.offset + trak.length else { continue }
+                let nTracks = u16(data, base), nSizes = u16(data, base + 2)
+                guard nTracks < 64, nSizes < 256 else { continue }
+                for i in 0..<nTracks {
+                    let rec = base + 8 + i * 8
+                    guard rec + 8 <= trak.offset + trak.length else { continue }
+                    // TrackTableEntry: track(Fixed) nameIndex offset
+                    let values = trak.offset + u16(data, rec + 6)
+                    for s in 0..<nSizes where values + s * 2 + 2 <= trak.offset + trak.length {
+                        if u16(data, values + s * 2) != 0 { zeroed += 1 }
+                        putU16(&data, values + s * 2, 0)
+                    }
+                }
+            }
+            touchedTables.append(trak)
             let numTables = u16(data, face.dirOffset + 4)
             let idx = (trak.entry - face.dirOffset - 12) / 16
             let prev = idx > 0 ? tag(data, trak.entry - 16) : nil
@@ -416,10 +441,10 @@ enum FontConverter {
             for cand in ["traK", "trz", "tzz", "zztr"] {
                 if (prev == nil || prev! < cand) && (next == nil || cand < next!) {
                     data.replaceSubrange(trak.entry..<(trak.entry + 4), with: Array(cand.utf8))
-                    laramgr.shared.logmsg("[font-conv] trak 改名为 \(cand)（目录仍有序 prev=\(prev ?? "-") next=\(next ?? "-")）")
                     break
                 }
             }
+            laramgr.shared.logmsg("[font-conv] trak tracking 清零 \(zeroed) 个值并改名禁用")
         }
         // 更新被改表的目录校验和（共享表多 face 目录都更新）
         var done = Set<Int>()
