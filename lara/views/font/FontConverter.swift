@@ -2,8 +2,12 @@
 //  FontConverter.swift
 //  松果字体：应用前自动转换字体
 //
-//  1) SFUI 原样不转换（不改字宽不改表，英文/数字保持最初正常）；
-//     只对苹方 TTC 做中文收紧+advance 减半补偿（治中文分太开）。
+//  1) SFUI 只清零 trak tracking、不改字宽不删表：云端 SFUI 沿用
+//     原版 SF 的 trak 值（UPM 2048 下 17pt 为 -52），但文件 UPM
+//     已变成 256/512/1000 等，trak 没跟着缩放，系统按 -52/256
+//     ≈-0.2em 叠加，英文/数字 pitch 被压到字形宽以下黏成一团
+//     （35 款云端字体 30 款 UPM≠2048，全部中招）。清零后字宽
+//     回到字体原设计。苹方 TTC 做中文收紧+advance 减半补偿。
 //  2) 苹方双槽位：没有现成苹方文件时（如本地导入），从主字体
 //     现场生成 112 face 的 PingFangUI.ttc（公开名 + 系统私有
 //     .PingFangUIText/.PingFangUIDisplay 名），中文才能生效。
@@ -18,13 +22,62 @@ enum FontConverter {
 
     // MARK: - 对外入口
 
-    /// SFUI 原样返回不做任何转换；只转换苹方文件（中文减半），
+    /// SFUI 只清零 trak（治英文/数字黏连）；苹方文件中文减半，
     /// pingfang 为 nil 时现场生成苹方槽文件。
     static func convert(sfui: URL, pingfang: URL?) -> (sfui: URL, pingfang: URL?) {
+        let fixedSFUI = cachedTrakZeroed(sfui) ?? sfui
         if let pingfang {
-            return (sfui, cachedConverted(pingfang) ?? pingfang)
+            return (fixedSFUI, cachedConverted(pingfang) ?? pingfang)
         }
-        return (sfui, cachedGeneratedPingFang(from: sfui))
+        return (fixedSFUI, cachedGeneratedPingFang(from: sfui))
+    }
+
+    /// SFUI trak tracking 清零（原地改数值，不改名不删表，
+    /// 目录顺序和其余表一律不动）。无 trak 或失败返回 nil 用原文件。
+    private static func cachedTrakZeroed(_ source: URL) -> URL? {
+        let base = source.deletingPathExtension().lastPathComponent
+        let ext = source.pathExtension.isEmpty ? "ttf" : source.pathExtension
+        let cache = cacheDir.appendingPathComponent("\(base)-SFUI-conv12.\(ext)")
+        if isFresh(cache, than: source) { return cache }
+        guard let data = try? Data(contentsOf: source),
+              let patched = zeroTrak(data) else { return nil }
+        do {
+            try patched.write(to: cache, options: .atomic)
+            laramgr.shared.logmsg("[font-conv] SFUI trak 已清零 \(source.lastPathComponent) -> \(cache.lastPathComponent)")
+            return cache
+        } catch {
+            laramgr.shared.logmsg("[font-conv] SFUI 转换缓存写入失败: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    static func zeroTrak(_ input: Data) -> Data? {
+        guard tag(input, 0) != "ttcf",
+              let face = faces(input)?.first,
+              let trak = face.tables["trak"] else { return nil }
+        var data = input
+        var zeroed = 0
+        // trak 头：version(4) format(2) horizOffset(2) vertOffset(2)
+        for trackDataOffset in [u16(data, trak.offset + 6), u16(data, trak.offset + 8)] where trackDataOffset > 0 {
+            let base = trak.offset + trackDataOffset
+            guard base + 8 <= trak.offset + trak.length else { continue }
+            let nTracks = u16(data, base), nSizes = u16(data, base + 2)
+            guard nTracks < 64, nSizes < 256 else { continue }
+            for i in 0..<nTracks {
+                let rec = base + 8 + i * 8
+                guard rec + 8 <= trak.offset + trak.length else { continue }
+                // TrackTableEntry: track(Fixed) nameIndex offset
+                let values = trak.offset + u16(data, rec + 6)
+                for s in 0..<nSizes where values + s * 2 + 2 <= trak.offset + trak.length {
+                    if u16(data, values + s * 2) != 0 { zeroed += 1 }
+                    putU16(&data, values + s * 2, 0)
+                }
+            }
+        }
+        guard zeroed > 0 else { return nil }
+        putU32(&data, trak.entry + 4, checksum(data, trak.offset, trak.length))
+        laramgr.shared.logmsg("[font-conv] trak tracking 清零 \(zeroed) 个值")
+        return data
     }
 
     private static var cacheDir: URL {
@@ -48,7 +101,7 @@ enum FontConverter {
     private static func cachedConverted(_ source: URL) -> URL? {
         let base = source.deletingPathExtension().lastPathComponent
         let ext = source.pathExtension.isEmpty ? "ttf" : source.pathExtension
-        let cache = cacheDir.appendingPathComponent("\(base)-conv11.\(ext)")
+        let cache = cacheDir.appendingPathComponent("\(base)-conv12.\(ext)")
         if isFresh(cache, than: source) { return cache }
         guard let data = try? Data(contentsOf: source),
               let patched = patchWidths(data) else {
@@ -67,7 +120,7 @@ enum FontConverter {
 
     private static func cachedGeneratedPingFang(from sfui: URL) -> URL? {
         let base = sfui.deletingPathExtension().lastPathComponent
-        let cache = cacheDir.appendingPathComponent("\(base)-PingFangUI-conv11.ttc")
+        let cache = cacheDir.appendingPathComponent("\(base)-PingFangUI-conv12.ttc")
         if isFresh(cache, than: sfui) { return cache }
         guard let data = try? Data(contentsOf: sfui),
               let generated = makePingFangTTC(from: data) else {
@@ -219,7 +272,7 @@ enum FontConverter {
     // MARK: - 字宽修正
 
     static func patchWidths(_ input: Data) -> Data? {
-        // 只处理苹方 TTC；SFUI 单字体原样不改字宽不改表。
+        // 只处理苹方 TTC；SFUI 走 zeroTrak 单独清零。
         guard tag(input, 0) == "ttcf",
               let faceList = faces(input), !faceList.isEmpty else { return nil }
         var data = input
