@@ -75,11 +75,23 @@ struct lara: App {
             }
             .onAppear {
                 mgr.sceneIsActive = true
-                _ = RemoteProfileUpdater.shared.ensureProfileForStartup()
-                offsets_init()
-                mgr.profileReady = lara_profile_ready()
-                init_offsets()
-                mgr.hasOffsets = emergencyfixfunctiontobereplacedlateronquestionmark()
+                if useOldChain() {
+                    // iOS 27 以下走 DarkSword + 本机 kernelcache 算偏移，
+                    // 不拉云端 profile；有缓存 kernelcache 才解析，没有就等
+                    // 初始化时提取，不要在启动时硬跑 xpf 报错。
+                    offsets_init()
+                    mgr.profileReady = isSupportedSystem()
+                    init_offsets()
+                    mgr.hasOffsets = emergencyfixfunctiontobereplacedlateronquestionmark()
+                } else {
+                    // iOS 27 走签名 profile，偏移全在 profile 里，
+                    // 不跑 xpf/kernelcache。
+                    _ = RemoteProfileUpdater.shared.ensureProfileForStartup()
+                    offsets_init()
+                    mgr.profileReady = lara_profile_ready()
+                    init_offsets()
+                    mgr.hasOffsets = mgr.profileReady
+                }
             }
             .onChange(of: scenephase, perform: handleScenePhase)
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in

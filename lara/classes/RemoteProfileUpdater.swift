@@ -449,6 +449,8 @@ final class RemoteProfileUpdater {
     }
 
     func ensureProfileForStartup() -> Bool {
+        // iOS 27 以下走旧链本机算偏移，云端 profile 只给 27 用，别拉。
+        guard !useOldChain() else { return false }
         fetchLock.lock()
         defer { fetchLock.unlock() }
         if startupCompleted {
@@ -563,6 +565,10 @@ final class RemoteProfileUpdater {
     // profile request (conditional ETag when a cached body+ETag exist), clears
     // the negative cache, and never fetches index/sha256 endpoints.
     func refreshProfile(completion: @escaping (Bool, String) -> Void) {
+        guard !useOldChain() else {
+            completion(false, "old-chain")
+            return
+        }
         DispatchQueue.global(qos: .userInitiated).async {
             self.fetchLock.lock()
             let startReq = self.requestCount()
