@@ -48,7 +48,7 @@ enum FontConverter {
     private static func cachedConverted(_ source: URL) -> URL? {
         let base = source.deletingPathExtension().lastPathComponent
         let ext = source.pathExtension.isEmpty ? "ttf" : source.pathExtension
-        let cache = cacheDir.appendingPathComponent("\(base)-conv1.\(ext)")
+        let cache = cacheDir.appendingPathComponent("\(base)-conv2.\(ext)")
         if isFresh(cache, than: source) { return cache }
         guard let data = try? Data(contentsOf: source),
               let patched = patchWidths(data) else {
@@ -67,7 +67,7 @@ enum FontConverter {
 
     private static func cachedGeneratedPingFang(from sfui: URL) -> URL? {
         let base = sfui.deletingPathExtension().lastPathComponent
-        let cache = cacheDir.appendingPathComponent("\(base)-PingFangUI-conv1.ttc")
+        let cache = cacheDir.appendingPathComponent("\(base)-PingFangUI-conv2.ttc")
         if isFresh(cache, than: sfui) { return cache }
         guard let data = try? Data(contentsOf: sfui),
               let ttc = makePingFangTTC(from: data) else {
@@ -255,7 +255,7 @@ enum FontConverter {
             func advance(_ gid: Int) -> Int {
                 u16(data, hmtx.offset + min(gid, nH - 1) * 4)
             }
-            // 中文收紧系数：字形宽/字宽中位数 -> 目标 0.92
+            // 中文收紧系数：字形宽/字宽中位数 -> 目标 1.02（1.1.3 的 0.92 太保守，实机间距仍大）
             var ratios: [Double] = []
             var seen = Set<Int>()
             for (cp, gid) in cmap where (0x4E00...0x9FFF).contains(cp) && !seen.contains(gid) {
@@ -268,16 +268,16 @@ enum FontConverter {
             if ratios.count >= 100 {
                 let sorted = ratios.sorted()
                 let median = sorted[sorted.count / 2]
-                factor = min(1.0, max(0.72, median / 0.92))
+                factor = min(0.92, max(0.60, median / 1.02))
             }
             // 数字等宽：统一放到能容纳最宽数字
             var digitAdvance: Int? = nil
             let digitGids = (0x30...0x39).compactMap { cmap[$0] }
             if !digitGids.isEmpty {
-                let desired = digitGids.compactMap { glyphBBoxWidth($0) }.map { Double($0) / 0.80 }.max() ?? 0
+                let desired = digitGids.compactMap { glyphBBoxWidth($0) }.map { Double($0) / 0.72 }.max() ?? 0
                 let oldMax = digitGids.map { advance($0) }.max() ?? 0
                 if desired > Double(oldMax), oldMax > 0 {
-                    digitAdvance = Int(min(desired, Double(oldMax) * 1.4).rounded())
+                    digitAdvance = Int(min(desired, Double(oldMax) * 1.6).rounded())
                 }
             }
             var maxAdvance = 0
@@ -293,15 +293,18 @@ enum FontConverter {
                     if (0x30...0x39).contains(cp), let digitAdvance {
                         new = digitAdvance
                     } else if let w = glyphBBoxWidth(gid) {
-                        let desired = Double(w) / 0.80
+                        let desired = Double(w) / 0.72
                         if desired > Double(old) {
-                            new = Int(min(desired, Double(old) * 1.4).rounded())
+                            new = Int(min(desired, Double(old) * 1.6).rounded())
                         }
                     }
                 }
                 if let new, new != old {
                     let entryOffset = hmtx.offset + min(gid, nH - 1) * 4
-                    if patchedEntries[entryOffset] == nil {
+                    // nH 小于字形数时，>=nH 的字形共用最后一个 hmtx 条目；
+                    // 中文收紧必须覆盖该共享条目，不能被某个拉丁字形的放宽先占
+                    // （1.1.3 first-wins 导致 nH 小的字体中文完全没收紧）。
+                    if isCJK(cp) || patchedEntries[entryOffset] == nil {
                         patchedEntries[entryOffset] = new
                     }
                     maxAdvance = max(maxAdvance, new)
@@ -314,6 +317,15 @@ enum FontConverter {
             }
             touchedTables.append(hmtx)
             touchedTables.append(hhea)
+        }
+        // 抹掉 trak/GPOS/kern 表标签：原 SFUI 的 tracking/kerning 会在
+        // 字宽修正之上再叠加，实机表现为英文数字贴一块。
+        for face in faceList {
+            for t in ["trak", "GPOS", "kern"] {
+                if let table = face.tables[t] {
+                    data.replaceSubrange(table.entry..<(table.entry + 4), with: Array("zzzz".utf8))
+                }
+            }
         }
         guard !patchedEntries.isEmpty else { return data }
         for (offset, new) in patchedEntries { putU16(&data, offset, new) }
@@ -329,6 +341,7 @@ enum FontConverter {
             let total = checksum(data, 0, data.count)
             putU32(&data, head.offset + 8, 0xB1B0AFBA &- total)
         }
+        laramgr.shared.logmsg("[font-conv] patchWidths 条目\(patchedEntries.count)")
         return data
     }
 

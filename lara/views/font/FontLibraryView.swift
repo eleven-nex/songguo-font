@@ -664,7 +664,9 @@ struct repofontrow: View {
             return
         }
         // 应用前自动转换字宽（中文收紧/英文数字放宽）；无苹方文件时现场生成双槽位。
+        mgr.logmsg("[font-conv] apply \(font.name) 开始转换")
         let converted = FontConverter.convert(sfui: localurl, pingfang: localpingfangurl(repo: repo, font: font))
+        mgr.logmsg("[font-conv] apply \(font.name) sfui=\(converted.sfui.lastPathComponent) pingfang=\(converted.pingfang?.lastPathComponent ?? "nil")")
         let result = FontOverwriteSafety.backupAndOverwriteDual(mgr: mgr, sfuiURL: converted.sfui, pingfangURL: converted.pingfang)
         applying = false
         if result.ok { mgr.logmsg("font changed to \(font.name)") } else { mgr.logmsg("font overwrite refused: \(result.message)") }
