@@ -260,8 +260,13 @@ enum FontConverter {
             func advance(_ gid: Int) -> Int {
                 u16(data, hmtx.offset + min(gid, nH - 1) * 4)
             }
-            // 中文收紧系数：字形宽/字宽中位数 -> 目标占宽 0.90。
-            // 之前目标 0.98 太贴，宽字形会和邻字粘在一起；0.90 留约一成空隙。
+            // 中文统一字距系数：全字体只用一个系数，绝不逐字算字宽。
+            // CJK 原设计就是等宽 advance（实测整表统一值），墨迹宽窄
+            // 是字体自己的节奏；逐字按 bbox 宽收紧会把窄字 pitch 压小、
+            // 宽字 pitch 拉大，排出来忽粘忽散（1.2.2 实测投诉）。
+            // 系数按墨迹占宽中位数对齐目标 0.92：中位数已接近目标的
+            // 字体系数≈1，基本保持原设计字距；墨迹偏窄的字体整体
+            // 收紧一点，偏宽的整体放宽一点，幅度封顶防跑偏。
             var ratios: [Double] = []
             var seen = Set<Int>()
             for (cp, gid) in cmap where (0x4E00...0x9FFF).contains(cp) && !seen.contains(gid) {
@@ -273,10 +278,8 @@ enum FontConverter {
             var factor = 1.0
             if ratios.count >= 100 {
                 let sorted = ratios.sorted()
-                // 取 75 分位而非中位数：共享字宽槽的字体没法逐字调，
-                // 按中位数算会让偏宽的那批字形贴邻字（实测约一成粘连）。
-                let p75 = sorted[sorted.count * 3 / 4]
-                factor = min(1.10, max(0.78, p75 / 0.90))
+                let median = sorted[sorted.count / 2]
+                factor = min(1.05, max(0.85, median / 0.92))
             }
             var maxAdvance = 0
             var seenGlyph = Set<Int>()
@@ -288,24 +291,13 @@ enum FontConverter {
                 var priority = 1
                 if isCJK(cp) {
                     priority = 2
-                    if gid >= nH {
-                        // gid>=nH 的字形共用 hmtx 最后一个条目（等宽中文）。
-                        // 绝不能逐字写这个共享槽：字典遍历顺序不定，
-                        // 最后写入的那个字决定全字体字距，偏窄时整片粘连。
-                        // 共享槽只写 75 分位系数算出的确定值。
-                        new = max(1, Int((Double(old) * factor).rounded()))
-                    } else if let w = glyphBBoxWidth(gid) {
-                        // 独立条目按字形宽逐字收紧：目标字形占字宽 0.90，
-                        // 比之前的 0.98 稍微分开一点，宽字形不再贴邻字。
-                        let desired = Double(w) / 0.90
-                        new = max(1, Int(min(max(desired, Double(old) * 0.78), Double(old) * 1.06).rounded()))
-                    } else if factor < 0.999 {
-                        new = max(1, Int((Double(old) * factor).rounded()))
-                    }
+                    // 所有中文一律同一个系数（共享槽/独立条目同公式）：
+                    // 保持等宽节奏，不逐字收紧，免得忽粘忽散。
+                    new = max(1, Int((Double(old) * factor).rounded()))
                     // 实机量测（1.1.5 截图）：苹方槽中文 pitch≈2×字形宽，
                     // 而 hmtx advance≈1.02×字形宽，即系统把苹方 CJK
                     // advance 放大约 2 倍。TTC 中文 advance 减半补偿，
-                    // pitch 回到字形宽/0.90。
+                    // pitch 回到原设计字距（系数≈1 时即原 advance）。
                     if let n = new {
                         new = max(1, Int((Double(n) * 0.5).rounded()))
                     }
