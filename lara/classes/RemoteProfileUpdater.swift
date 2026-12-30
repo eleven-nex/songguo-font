@@ -62,8 +62,8 @@ final class RemoteProfileUpdater {
 
     private init() {
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 8
-        cfg.timeoutIntervalForResource = 15
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 30
         cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         cfg.urlCache = nil
         cfg.httpAdditionalHeaders = ["User-Agent": "lara/0.2"]
@@ -255,7 +255,9 @@ final class RemoteProfileUpdater {
         // 线路1咱服务器、线路2咱 GitHub 数据仓，路径一致。
         let primary = "\(Self.staticPrimaryBase)/profile/\(m)/\(b).json"
         let fallback = "\(Self.staticGitHubBase)/profile/\(m)/\(b).json"
-        return [primary, fallback]
+        // 同一 GitHub 数据仓的 CDN 镜像：raw 国内常超时，镜像兜底（签名校验不变）
+        let mirror = "https://cdn.jsdelivr.net/gh/eleven-nex/songguo-font-data@main/font-profiles/v1/profile/\(m)/\(b).json"
+        return [primary, fallback, mirror]
     }
 
     // MARK: - HTTP
@@ -511,7 +513,7 @@ final class RemoteProfileUpdater {
             }
             print("[remote] startup cache stale machine=\(machine) build=\(build) reason=\(staleReason); fetching profile")
             fflush(stdout)
-            let r = runUpdate(mode: "startup", timeout: 6, forceUnconditional: forceUnconditional)
+            let r = runUpdate(mode: "startup", timeout: 10, forceUnconditional: forceUnconditional)
             let delta = requestCount() - startReq
             if r.ok {
                 print("[remote] startup fetch result=1 status=\(r.status) network_requests=\(delta)")
@@ -544,7 +546,7 @@ final class RemoteProfileUpdater {
 
         print("[remote] startup no valid cache machine=\(machine) build=\(build) err=\(cerr); fetching profile")
         fflush(stdout)
-        let r = runUpdate(mode: "startup", timeout: 6)
+        let r = runUpdate(mode: "startup", timeout: 10)
         let delta = requestCount() - startReq
         if !r.ok, r.status.hasPrefix("not-found") {
             let negTTL = negativeTTL()
@@ -568,7 +570,7 @@ final class RemoteProfileUpdater {
             let paths = self.cachePaths(machine: machine, build: build)
             let appTag = self.currentAppTag()
             try? FileManager.default.removeItem(at: paths.negative)
-            let r = self.runUpdate(mode: "manual", timeout: 8)
+            let r = self.runUpdate(mode: "manual", timeout: 15)
             let delta = self.requestCount() - startReq
             if !r.ok, r.status.hasPrefix("not-found") {
                 self.writeMeta(CacheMeta(appTag: appTag,

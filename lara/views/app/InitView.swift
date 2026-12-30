@@ -149,13 +149,13 @@ struct InitView: View {
     private func fetchProfile() {
         guard !fetchingProfile else { return }
         fetchingProfile = true
-        RemoteProfileUpdater.shared.refreshProfile { ok, _ in
+        RemoteProfileUpdater.shared.refreshProfile { ok, status in
             DispatchQueue.main.async {
                 offsets_init()
                 mgr.profileReady = lara_profile_ready()
                 fetchingProfile = false
                 if !mgr.profileReady {
-                    humanError = "没拉到这台设备的偏移配置（主线路和备用线路都试过了）（\(machine) / \(build)）。确认系统在 \(config.supportedIOS) 内、网络正常后重试；稍后再试。"
+                    humanError = "没拉到这台设备的偏移配置（\(machine) / \(build)，原因：\(status)）。换个网络或稍后再点重新检测。"
                 } else if humanError != nil {
                     humanError = nil
                 }
