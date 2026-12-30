@@ -33,7 +33,7 @@ struct InitView: View {
                     HStack {
                         Text("是否支持")
                         Spacer()
-                        if mgr.profileReady {
+                        if useOldChain() ? isSupportedSystem() : mgr.profileReady {
                             Label("支持", systemImage: "checkmark.circle.fill")
                                 .foregroundColor(.green)
                         } else if fetchingProfile {
@@ -87,7 +87,7 @@ struct InitView: View {
                     }
                     .disabled(busy || allReady || isdebugged())
 
-                    if !mgr.profileReady && !fetchingProfile {
+                    if !useOldChain() && !mgr.profileReady && !fetchingProfile {
                         Button { fetchProfile() } label: {
                             Label("重新检测支持情况", systemImage: "arrow.clockwise")
                         }
@@ -107,7 +107,7 @@ struct InitView: View {
             }
             .navigationTitle("初始化")
             .onAppear {
-                if !mgr.profileReady && !fetchingProfile { fetchProfile() }
+                if !useOldChain() && !mgr.profileReady && !fetchingProfile { fetchProfile() }
             }
         }
     }
@@ -168,6 +168,24 @@ struct InitView: View {
         humanError = nil
         starting = true
         offsets_init()
+        if useOldChain() {
+            mgr.profileReady = isSupportedSystem()
+            guard mgr.profileReady else {
+                starting = false
+                humanError = "这个系统版本暂不支持。支持 iOS 17.0–18.7.1、26.0–26.0.1、27.0–27.2.1。"
+                return
+            }
+            if mgr.dsready { initSystem(); return }
+            mgr.run { success in
+                DispatchQueue.main.async {
+                    if success { initSystem() } else {
+                        starting = false
+                        humanError = "漏洞运行失败。关掉其他占用内存的 App、保持亮屏，再点重试；多次失败就重启手机后再试。首次初始化还要提取系统内核算偏移，可能稍慢。"
+                    }
+                }
+            }
+            return
+        }
         mgr.profileReady = lara_profile_ready()
         guard mgr.profileReady else {
             starting = false

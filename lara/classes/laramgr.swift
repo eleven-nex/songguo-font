@@ -171,7 +171,20 @@ final class laramgr: ObservableObject {
         // Revalidate the signed profile on every run.  This closes the
         // fail-closed gap where a stale profile-ready flag let run() start
         // ds_run() and hit PROFILE_INCOMPLETE on an unsupported build (#106).
-        let profileOK = lara_profile_init(nil, nil)
+        // iOS 27 以下走旧链（DarkSword + 本机 kernelcache 算偏移），不查云端 profile
+        if useOldChain() {
+            guard isSupportedSystem() else {
+                dsattempted = true
+                dsfailed = true
+                dsstatus = L("Unsupported iOS version")
+                logmsg("(offs) unsupported iOS version for old chain; supported: iOS 17.0–18.7.1 / 26.0–26.0.1 / 27.0–27.2.1.")
+                completion?(false)
+                return
+            }
+            offsets_init()
+            profileReady = true
+        }
+        let profileOK = useOldChain() ? true : lara_profile_init(nil, nil)
         profileReady = profileOK
         guard profileOK else {
             let machine = String(cString: lara_profile_current_machine())
@@ -223,6 +236,11 @@ final class laramgr: ObservableObject {
         dsRunSignal = runSignal
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = ds_run()
+            // 旧链：漏洞成功后提取本机 kernelcache 算偏移（已有可用偏移则跳过）
+            var oldOffsetsOK = true
+            if useOldChain() && result == 0 && ds_is_ready() && !verifykernoffsets() {
+                oldOffsetsOK = fetchkcache() && dlkcache()
+            }
             // Wake a synchronous termination waiting for ds_run to exit before
             // it calls ds_fini()/krw_fini() on the cleanup queue.
             runSignal.signal()
@@ -231,7 +249,7 @@ final class laramgr: ObservableObject {
                 guard let self else { return }
                 if self.dsRunSignal === runSignal { self.dsRunSignal = nil }
                 self.dsrunning = false
-                let success = result == 0 && ds_is_ready()
+                let success = result == 0 && ds_is_ready() && oldOffsetsOK
                 if success {
                     self.dsready = true
                     self.dsfailed = false

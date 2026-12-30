@@ -58,13 +58,16 @@ enum AppConfig {
 
     static let repoURL = "https://github.com/eleven-nex/songguo-font"
     static let upstreamRepoURL = "https://github.com/Ping-2o/lara-f2"
-    static let supportedRangeText = "iOS 27.0–27.2.1"
+    static let laraRepoURL = "https://github.com/rooootdev/lara"
+    static let supportedRangeText = "iOS 17.0–18.7.1 / 26.0–26.0.1 / 27.0–27.2.1"
     // 云端 App 配置：支持范围/机型/最新版本不写死，服务器改 app-config.json 即可。
     static let appConfigURLs = [
         "https://zy.yuanhuanwuyu.com/fonts/app-config.json",
         "https://raw.githubusercontent.com/eleven-nex/songguo-font-data/main/app-config.json",
     ]
     static let fallbackDevices = [
+        "iPhone XR / XS / XS Max（iOS 17–18.7.1 / 26.0–26.0.1）",
+        "iPhone SE 第 2、3 代",
         "iPhone 11 / 11 Pro / 11 Pro Max",
         "iPhone 12 / 12 mini / 12 Pro / 12 Pro Max",
         "iPhone 13 / 13 mini / 13 Pro / 13 Pro Max",

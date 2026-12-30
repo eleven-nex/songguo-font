@@ -65,12 +65,15 @@ struct AboutView: View {
                 }
 
                 Section("开源致谢") {
-                    Text("本 App 基于开源项目 lara-f2 修改，仅保留字体更换功能。")
+                    Text("本 App 基于开源项目 lara 与 lara-f2 修改，仅保留字体更换功能。iOS 27 以下用 lara 的 DarkSword 链（漏洞作者 opa334），iOS 27 用 lara-f2 的链。")
                     Link(destination: URL(string: AppConfig.repoURL)!) {
                         Label("松果字体仓库", systemImage: "link")
                     }
                     Link(destination: URL(string: AppConfig.upstreamRepoURL)!) {
                         Label("lara-f2 原仓库", systemImage: "link")
+                    }
+                    Link(destination: URL(string: AppConfig.laraRepoURL)!) {
+                        Label("lara 原仓库", systemImage: "link")
                     }
                     Text("遵循 GNU AGPL-3.0 协议，源码公开，LICENSE 见仓库根目录。偏移配置由上游签名，本 App 仅镜像托管并校验签名。")
                         .font(.subheadline)
