@@ -2,8 +2,8 @@
 //  FontConverter.swift
 //  松果字体：应用前自动转换字体
 //
-//  1) 字宽修正：中文按字形实际宽度收紧字距（治中文分太开），
-//     英文/数字按字形宽度放宽字距（治英文数字贴一块）。
+//  1) SFUI 原样不转换（不改字宽不改表，英文/数字保持最初正常）；
+//     只对苹方 TTC 做中文收紧+advance 减半补偿（治中文分太开）。
 //  2) 苹方双槽位：没有现成苹方文件时（如本地导入），从主字体
 //     现场生成 112 face 的 PingFangUI.ttc（公开名 + 系统私有
 //     .PingFangUIText/.PingFangUIDisplay 名），中文才能生效。
@@ -18,13 +18,13 @@ enum FontConverter {
 
     // MARK: - 对外入口
 
-    /// 转换主字体（+ 已有苹方文件）；pingfang 为 nil 时现场生成苹方槽文件。
+    /// SFUI 原样返回不做任何转换；只转换苹方文件（中文减半），
+    /// pingfang 为 nil 时现场生成苹方槽文件。
     static func convert(sfui: URL, pingfang: URL?) -> (sfui: URL, pingfang: URL?) {
-        let convertedSFUI = cachedConverted(sfui) ?? sfui
         if let pingfang {
-            return (convertedSFUI, cachedConverted(pingfang) ?? pingfang)
+            return (sfui, cachedConverted(pingfang) ?? pingfang)
         }
-        return (convertedSFUI, cachedGeneratedPingFang(from: sfui))
+        return (sfui, cachedGeneratedPingFang(from: sfui))
     }
 
     private static var cacheDir: URL {
@@ -48,7 +48,7 @@ enum FontConverter {
     private static func cachedConverted(_ source: URL) -> URL? {
         let base = source.deletingPathExtension().lastPathComponent
         let ext = source.pathExtension.isEmpty ? "ttf" : source.pathExtension
-        let cache = cacheDir.appendingPathComponent("\(base)-conv8.\(ext)")
+        let cache = cacheDir.appendingPathComponent("\(base)-conv9.\(ext)")
         if isFresh(cache, than: source) { return cache }
         guard let data = try? Data(contentsOf: source),
               let patched = patchWidths(data) else {
@@ -67,7 +67,7 @@ enum FontConverter {
 
     private static func cachedGeneratedPingFang(from sfui: URL) -> URL? {
         let base = sfui.deletingPathExtension().lastPathComponent
-        let cache = cacheDir.appendingPathComponent("\(base)-PingFangUI-conv8.ttc")
+        let cache = cacheDir.appendingPathComponent("\(base)-PingFangUI-conv9.ttc")
         if isFresh(cache, than: sfui) { return cache }
         guard let data = try? Data(contentsOf: sfui),
               let generated = makePingFangTTC(from: data) else {
@@ -219,12 +219,12 @@ enum FontConverter {
     // MARK: - 字宽修正
 
     static func patchWidths(_ input: Data) -> Data? {
-        guard let faceList = faces(input), !faceList.isEmpty else { return nil }
+        // 只处理苹方 TTC；SFUI 单字体原样不改字宽不改表。
+        guard tag(input, 0) == "ttcf",
+              let faceList = faces(input), !faceList.isEmpty else { return nil }
         var data = input
-        let isTTC = tag(input, 0) == "ttcf"
-        // hmtx 条目偏移 -> (优先级, 新字宽)。共享条目（gid>=nH 共用
-        // 最后一个条目）只能写一个值：SFUI 英文优先（英文槽，中文走
-        // 苹方槽），苹方 TTC 中文优先（减半补偿不能被英文放宽占掉）。
+        let isTTC = true
+        // hmtx 条目偏移 -> (优先级, 新字宽)。只写中文收紧+减半。
         var patchedEntries: [Int: (priority: Int, value: Int)] = [:]
         var touchedTables: [(entry: Int, offset: Int, length: Int)] = []
 
@@ -275,16 +275,6 @@ enum FontConverter {
                 let median = sorted[sorted.count / 2]
                 factor = min(0.92, max(0.60, median / 1.02))
             }
-            // 数字等宽：统一放到能容纳最宽数字
-            var digitAdvance: Int? = nil
-            let digitGids = (0x30...0x39).compactMap { cmap[$0] }
-            if !digitGids.isEmpty {
-                let desired = digitGids.compactMap { glyphBBoxWidth($0) }.map { Double($0) / 0.78 }.max() ?? 0
-                let oldMax = digitGids.map { advance($0) }.max() ?? 0
-                if desired > Double(oldMax), oldMax > 0 {
-                    digitAdvance = Int(min(desired, Double(oldMax) * 1.8).rounded())
-                }
-            }
             var maxAdvance = 0
             var seenGlyph = Set<Int>()
             for (cp, gid) in cmap where !seenGlyph.contains(gid) {
@@ -294,13 +284,8 @@ enum FontConverter {
                 var new: Int? = nil
                 var priority = 1
                 if isCJK(cp) {
-                    priority = isTTC ? 2 : 1
-                    if !isTTC, gid >= nH {
-                        // SFUI 共享条目不做中文收紧：该条目可能同时是
-                        // 英文/数字的字宽，收紧会让英文重叠；SFUI 中文
-                        // 本就走苹方槽，这里跳过不影响中文显示。
-                        new = nil
-                    } else if gid < nH, let w = glyphBBoxWidth(gid) {
+                    priority = 2
+                    if gid < nH, let w = glyphBBoxWidth(gid) {
                         // 独立条目按字形宽逐字收紧：目标字形占字宽 0.98
                         let desired = Double(w) / 0.98
                         new = max(1, Int(min(max(desired, Double(old) * 0.60), Double(old) * 0.92).rounded()))
@@ -310,31 +295,15 @@ enum FontConverter {
                     // 实机量测（1.1.5 截图）：苹方槽中文 pitch≈2×字形宽，
                     // 而 hmtx advance≈1.02×字形宽，即系统把苹方 CJK
                     // advance 放大约 2 倍。TTC 中文 advance 减半补偿，
-                    // pitch 回到字形宽/0.98。SFUI 单字体不补偿（英文槽）。
-                    if isTTC, let n = new {
+                    // pitch 回到字形宽/0.98。
+                    if let n = new {
                         new = max(1, Int((Double(n) * 0.5).rounded()))
-                    }
-                } else if (0x21...0x24F).contains(cp), isTTC ? gid < nH : true {
-                    // SFUI 英文优先，包括共享条目上的英文/数字；
-                    // TTC 里英文不占共享条目，避免冲掉中文减半。
-                    priority = isTTC ? 1 : 2
-                    if (0x30...0x39).contains(cp), let digitAdvance {
-                        new = digitAdvance
-                    } else if let w = glyphBBoxWidth(gid) {
-                        let desired = Double(w) / 0.78
-                        if desired > Double(old) {
-                            new = Int(min(desired, Double(old) * 1.8).rounded())
-                        }
                     }
                 }
                 if let new, new != old {
                     let entryOffset = hmtx.offset + min(gid, nH - 1) * 4
-                    // 共享条目按优先级写：SFUI 英文(2)压中文(1)，
-                    // 苹方 TTC 中文(2)压英文(1)。同优先级英文取最大值，
-                    // 保证共享同一条目的英文都不重叠。
                     if let existing = patchedEntries[entryOffset] {
-                        if priority > existing.priority
-                            || (priority == existing.priority && priority == 2 && !isTTC && new > existing.value) {
+                        if priority > existing.priority {
                             patchedEntries[entryOffset] = (priority, new)
                         }
                     } else {
@@ -352,111 +321,11 @@ enum FontConverter {
             touchedTables.append(hhea)
         }
         for (offset, patch) in patchedEntries { putU16(&data, offset, patch.value) }
-        // SFUI 残留原 SF 的可变字体表：wdth 轴 30–150，系统若按
-        // 压缩宽度实例化，字距会被缩放导致英文数字重叠（1.1.8 实机
-        // 仍重叠，共享条目已排除）。不删表、不改目录顺序，原地中和：
-        // fvar 里 wdth 的 min/max 收拢到 default、所有命名实例的
-        // wdth 坐标改成 default；avar 里 wdth 的映射输出全置 0
-        // （归一化坐标恒为 0，gvar/HVAR 不再产生字宽增量）。
-        if !isTTC, let face = faceList.first, let fvar = face.tables["fvar"] {
-            let axesOffset = u16(data, fvar.offset + 4)
-            let axisCount = u16(data, fvar.offset + 8)
-            let axisSize = u16(data, fvar.offset + 10)
-            let instanceCount = u16(data, fvar.offset + 12)
-            let instanceSize = u16(data, fvar.offset + 14)
-            if axisCount > 0, axisCount < 32, axisSize >= 20,
-               fvar.offset + axesOffset + axisCount * axisSize <= fvar.offset + fvar.length {
-                for axisIndex in 0..<axisCount {
-                    let axis = fvar.offset + axesOffset + axisIndex * axisSize
-                    guard tag(data, axis) == "wdth" else { continue }
-                    var def = u32(data, axis + 8)
-                    if def == 0 { def = 100 << 16; putU32(&data, axis + 8, UInt32(def)) }
-                    let oldMin = u32(data, axis + 4), oldMax = u32(data, axis + 12)
-                    putU32(&data, axis + 4, UInt32(def))
-                    putU32(&data, axis + 12, UInt32(def))
-                    // 命名实例坐标：subfamilyNameID(2)+flags(2)+坐标数组
-                    let instances = fvar.offset + axesOffset + axisCount * axisSize
-                    if instanceSize >= 4 + axisCount * 4,
-                       instances + instanceCount * instanceSize <= fvar.offset + fvar.length {
-                        for i in 0..<instanceCount {
-                            putU32(&data, instances + i * instanceSize + 4 + axisIndex * 4, UInt32(def))
-                        }
-                    }
-                    touchedTables.append(fvar)
-                    // avar：major/minor/reserved/axisCount，随后每轴
-                    // segmentCount + (from,to) F2DOT14 对。wdth 输出置 0。
-                    if let avar = face.tables["avar"], u16(data, avar.offset + 6) == axisCount {
-                        var cursor = avar.offset + 8
-                        for a in 0..<axisCount {
-                            guard cursor + 2 <= avar.offset + avar.length else { break }
-                            let segments = u16(data, cursor)
-                            if a == axisIndex {
-                                for s in 0..<segments {
-                                    putU16(&data, cursor + 2 + s * 4 + 2, 0)
-                                }
-                                touchedTables.append(avar)
-                            }
-                            cursor += 2 + segments * 4
-                        }
-                    }
-                    laramgr.shared.logmsg("[font-conv] wdth 轴中和 \(oldMin >> 16)–\(oldMax >> 16) -> \(def >> 16)，实例\(instanceCount)个")
-                }
-            }
-        }
-        // SFUI 不删表：1.1.6 正规重建删可变表仍被 CoreText 拒，
-        // 英文数字回退原字体。只改 hmtx 字宽，表结构原样保留
-        // （1.1.4 英文有效就是这个状态）。
-        // trak 是英文数字重叠的真凶（1.2.0 本地逐字节模拟确认
-        // hmtx 写入无误：包图小白 P advance 119->142/256em）：
-        // trak 值是原 SF 在 UPM 2048 下的 tracking（17pt 时
-        // track0=-52，约 -0.025em），文件 UPM 已改成 256/1000
-        // 但 trak 值没缩放，系统按 -52/256≈-0.2em 叠加，
-        // pitch 被压到字形宽以下造成重叠。1.1.7 起改名禁用
-        // trak 实机仍重叠，故数值清零 + 改名双保险：清零后
-        // 无论系统是否还认这张表，tracking 都为 0。
-        if !isTTC, let face = faceList.first, let trak = face.tables["trak"] {
-            var zeroed = 0
-            // trak 头：version(4) format(2) horizOffset(2) vertOffset(2)
-            for trackDataOffset in [u16(data, trak.offset + 6), u16(data, trak.offset + 8)] where trackDataOffset > 0 {
-                let base = trak.offset + trackDataOffset
-                guard base + 8 <= trak.offset + trak.length else { continue }
-                let nTracks = u16(data, base), nSizes = u16(data, base + 2)
-                guard nTracks < 64, nSizes < 256 else { continue }
-                for i in 0..<nTracks {
-                    let rec = base + 8 + i * 8
-                    guard rec + 8 <= trak.offset + trak.length else { continue }
-                    // TrackTableEntry: track(Fixed) nameIndex offset
-                    let values = trak.offset + u16(data, rec + 6)
-                    for s in 0..<nSizes where values + s * 2 + 2 <= trak.offset + trak.length {
-                        if u16(data, values + s * 2) != 0 { zeroed += 1 }
-                        putU16(&data, values + s * 2, 0)
-                    }
-                }
-            }
-            touchedTables.append(trak)
-            let numTables = u16(data, face.dirOffset + 4)
-            let idx = (trak.entry - face.dirOffset - 12) / 16
-            let prev = idx > 0 ? tag(data, trak.entry - 16) : nil
-            let next = idx + 1 < numTables ? tag(data, trak.entry + 16) : nil
-            for cand in ["traK", "trz", "tzz", "zztr"] {
-                if (prev == nil || prev! < cand) && (next == nil || cand < next!) {
-                    data.replaceSubrange(trak.entry..<(trak.entry + 4), with: Array(cand.utf8))
-                    break
-                }
-            }
-            laramgr.shared.logmsg("[font-conv] trak tracking 清零 \(zeroed) 个值并改名禁用")
-        }
         // 更新被改表的目录校验和（共享表多 face 目录都更新）
         var done = Set<Int>()
         for t in touchedTables where !done.contains(t.entry) {
             done.insert(t.entry)
             putU32(&data, t.entry + 4, checksum(data, t.offset, t.length))
-        }
-        // 单字体文件重算 head checkSumAdjustment
-        if !isTTC, let face = faceList.first, let head = face.tables["head"] {
-            putU32(&data, head.offset + 8, 0)
-            let total = checksum(data, 0, data.count)
-            putU32(&data, head.offset + 8, 0xB1B0AFBA &- total)
         }
         laramgr.shared.logmsg("[font-conv] patchWidths 条目\(patchedEntries.count) isTTC=\(isTTC)")
         return data
