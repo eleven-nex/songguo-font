@@ -149,6 +149,12 @@ final class laramgr: ObservableObject {
     static let fontpath = "/System/Library/Fonts/Core/SFUI.ttf"
     static let italicfontpath = "/System/Library/Fonts/Core/SFUIItalic.ttf"
     static let monofontpath = "/System/Library/Fonts/Core/SFUIMono.ttf"
+    /// 中文走苹方回退链，只换 SFUI 中文不生效，必须双槽位一起覆写。
+    /// iOS 18+ 为 CorePrivate/PingFangUI.ttc，iOS 17 为 LanguageSupport/PingFang.ttc。
+    static let pingfangfontpaths = [
+        "/System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc",
+        "/System/Library/Fonts/LanguageSupport/PingFang.ttc"
+    ]
     init() {}
 
     struct AppInfo {

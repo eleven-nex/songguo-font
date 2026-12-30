@@ -73,7 +73,7 @@ enum FontOverwriteSafety {
         if let data = try? Data(contentsOf: URL(fileURLWithPath: path)), !data.isEmpty {
             return data
         }
-        if mgr.vfsready, let data = mgr.vfsread(path: path, maxSize: 32 * 1024 * 1024), !data.isEmpty {
+        if mgr.vfsready, let data = mgr.vfsread(path: path, maxSize: 160 * 1024 * 1024), !data.isEmpty {
             return data
         }
         return nil
@@ -115,7 +115,9 @@ enum FontOverwriteSafety {
         guard res.ok else { return (false, HumanError.translate(res.message)) }
         if let check = readFile(mgr, target) {
             let prefixOK = check.count >= sourceData.count && check.prefix(sourceData.count) == sourceData
-            let tailOK = check.dropFirst(sourceData.count).allSatisfy { $0 == 0 }
+            // 源比原文件小时（如苹方槽），尾部可能是补零也可能是原尾部，两种都算覆写成功。
+            let tail = check.dropFirst(sourceData.count)
+            let tailOK = tail.allSatisfy { $0 == 0 } || tail == original.dropFirst(sourceData.count)
             if !(prefixOK && tailOK) {
                 _ = mgr.lara_overwritefile(target: target, data: original)
                 return (false, "字体校验没通过，已自动恢复原字体。")
@@ -136,6 +138,42 @@ enum FontOverwriteSafety {
             return (true, "已恢复原字体，正在注销桌面生效。")
         }
         return (false, HumanError.translate(res.message))
+    }
+    /// 找到本机实际存在的苹方文件（能读到才算存在）。
+    static func pingfangTarget(_ mgr: laramgr) -> String? {
+        for path in laramgr.pingfangfontpaths {
+            if let data = readFile(mgr, path), !data.isEmpty { return path }
+        }
+        return nil
+    }
+
+    /// 双槽位应用：SFUI（英文/数字）+ 苹方（中文）。苹方失败则回滚 SFUI，不留半套。
+    static func backupAndOverwriteDual(mgr: laramgr, sfuiURL: URL, pingfangURL: URL?) -> (ok: Bool, message: String) {
+        let first = backupAndOverwrite(mgr: mgr, target: laramgr.fontpath, sourceURL: sfuiURL)
+        guard first.ok else { return first }
+        guard let pingfangURL else { return first }
+        guard let target = pingfangTarget(mgr) else {
+            return (true, "英文数字已换，中文槽位没找到，中文可能还是原样。")
+        }
+        let second = backupAndOverwrite(mgr: mgr, target: target, sourceURL: pingfangURL)
+        if !second.ok {
+            _ = restore(mgr: mgr, target: laramgr.fontpath)
+            return (false, "中文槽位没换上（\(second.message)），已恢复原字体。")
+        }
+        return (true, "字体已应用，中文英文一起换，正在注销桌面生效。")
+    }
+
+    /// 恢复原字体：SFUI + 苹方两个槽位都恢复（有备份的才恢复）。
+    static func restoreAll(mgr: laramgr, primaryTarget: String) -> (ok: Bool, message: String) {
+        var result = restore(mgr: mgr, target: primaryTarget)
+        for path in laramgr.pingfangfontpaths {
+            let backup = backupURL(for: path)
+            if FileManager.default.fileExists(atPath: backup.path) {
+                let r = restore(mgr: mgr, target: path)
+                if r.ok && !result.ok { result = r }
+            }
+        }
+        return result
     }
 }
 
@@ -211,7 +249,7 @@ struct FontLibraryView: View {
                     .pickerStyle(.segmented)
                     .padding(.vertical, 5)
                     Button(role: .destructive) {
-                        let result = FontOverwriteSafety.restore(mgr: mgr, target: selectedTarget.path)
+                        let result = FontOverwriteSafety.restoreAll(mgr: mgr, primaryTarget: selectedTarget.path)
                         mgr.logmsg("[Fonts] restore target=\(selectedTarget.rawValue) ok=\(result.ok) \(result.message)")
                         resultMessage = result.message
                         if result.ok { mgr.respring() }
@@ -452,6 +490,8 @@ struct fontrepofont: Decodable, Identifiable {
     let format: String?
     /// 预览小字体地址（几十 KB，只含字体名+示例字），未下载时先拉它渲染预览。
     let preview: String?
+    /// 苹方槽文件地址（中文），应用时与主字体双槽位一起覆写；老源没有则只换主字体。
+    let pingfang: String?
 }
 
 struct repofontrow: View {
@@ -546,9 +586,19 @@ struct repofontrow: View {
     }
 
     private func refreshDownloaded() {
-        if let localurl = localfonturl(repo: repo, font: font) {
-            downloaded = FileManager.default.fileExists(atPath: localurl.path)
+        guard let localurl = localfonturl(repo: repo, font: font),
+              FileManager.default.fileExists(atPath: localurl.path) else {
+            downloaded = false
+            return
         }
+        if font.pingfang != nil {
+            guard let pf = localpingfangurl(repo: repo, font: font),
+                  FileManager.default.fileExists(atPath: pf.path) else {
+                downloaded = false
+                return
+            }
+        }
+        downloaded = true
     }
 
     /// 未下载时自动拉预览小字体（几十 KB）缓存本地，渲染字体名+示例字。
@@ -605,7 +655,7 @@ struct repofontrow: View {
             resultMessage = "字体文件不见了，重新下载再试。"
             return
         }
-        let result = FontOverwriteSafety.backupAndOverwrite(mgr: mgr, target: laramgr.fontpath, sourceURL: localurl)
+        let result = FontOverwriteSafety.backupAndOverwriteDual(mgr: mgr, sfuiURL: localurl, pingfangURL: localpingfangurl(repo: repo, font: font))
         applying = false
         if result.ok { mgr.logmsg("font changed to \(font.name)") } else { mgr.logmsg("font overwrite refused: \(result.message)") }
         resultMessage = result.ok ? "已换成「\(font.name)」，正在注销桌面生效。" : result.message
@@ -615,6 +665,15 @@ struct repofontrow: View {
 
 private func localfonturl(repo: fontrepodata, font: fontrepofont) -> URL? {
     guard let remoteurl = URL(string: font.url) else { return nil }
+    let fm = FileManager.default
+    let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    let repoDir = docs.appendingPathComponent("FontRepos")
+        .appendingPathComponent(sanitizefilename(repo.name))
+    return repoDir.appendingPathComponent(remoteurl.lastPathComponent)
+}
+
+private func localpingfangurl(repo: fontrepodata, font: fontrepofont) -> URL? {
+    guard let pingfang = font.pingfang, let remoteurl = URL(string: pingfang) else { return nil }
     let fm = FileManager.default
     let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
     let repoDir = docs.appendingPathComponent("FontRepos")
@@ -719,7 +778,9 @@ final class fontrepostore: ObservableObject {
     func dlfont(_ font: fontrepofont, repo: fontrepodata) async -> Bool {
         guard let remoteurl = URL(string: font.url) else { return false }
         guard let localurl = localfonturl(repo: repo, font: font) else { return false }
-        if FileManager.default.fileExists(atPath: localurl.path) { return true }
+        let pfLocal = localpingfangurl(repo: repo, font: font)
+        if FileManager.default.fileExists(atPath: localurl.path),
+           pfLocal == nil || FileManager.default.fileExists(atPath: pfLocal!.path) { return true }
 
         await MainActor.run {
             downloading.insert(font.url)
@@ -734,13 +795,28 @@ final class fontrepostore: ObservableObject {
 
         let url = font.url
         // 顺序 fallback：先下载所在线路，失败才切另一条线路同路径，不并发不合并。
-        var ok = false
-        for urlString in AppConfig.lineFallbackURLs(for: font.url) {
-            guard let u = URL(string: urlString) else { continue }
-            ok = await FontDownloader.download(from: u, to: localurl) { [weak self] value in
-                Task { @MainActor in self?.downloadProgress[url] = value }
+        var ok = FileManager.default.fileExists(atPath: localurl.path)
+        if !ok {
+            for urlString in AppConfig.lineFallbackURLs(for: font.url) {
+                guard let u = URL(string: urlString) else { continue }
+                ok = await FontDownloader.download(from: u, to: localurl) { [weak self] value in
+                    Task { @MainActor in self?.downloadProgress[url] = value }
+                }
+                if ok { break }
             }
-            if ok { break }
+        }
+        // 中文苹方槽文件一起下，缺了中文不生效。
+        if ok, let pingfang = font.pingfang, let pfLocal,
+           !FileManager.default.fileExists(atPath: pfLocal.path) {
+            var pfOK = false
+            for urlString in AppConfig.lineFallbackURLs(for: pingfang) {
+                guard let u = URL(string: urlString) else { continue }
+                pfOK = await FontDownloader.download(from: u, to: pfLocal) { [weak self] value in
+                    Task { @MainActor in self?.downloadProgress[url] = value }
+                }
+                if pfOK { break }
+            }
+            ok = pfOK
         }
         if !ok {
             await MainActor.run {
