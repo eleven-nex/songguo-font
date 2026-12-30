@@ -24,7 +24,7 @@ enum FontConverter {
         if let pingfang {
             return (convertedSFUI, cachedConverted(pingfang) ?? pingfang)
         }
-        return (convertedSFUI, cachedGeneratedPingFang(from: convertedSFUI))
+        return (convertedSFUI, cachedGeneratedPingFang(from: sfui))
     }
 
     private static var cacheDir: URL {
@@ -48,7 +48,7 @@ enum FontConverter {
     private static func cachedConverted(_ source: URL) -> URL? {
         let base = source.deletingPathExtension().lastPathComponent
         let ext = source.pathExtension.isEmpty ? "ttf" : source.pathExtension
-        let cache = cacheDir.appendingPathComponent("\(base)-conv3.\(ext)")
+        let cache = cacheDir.appendingPathComponent("\(base)-conv4.\(ext)")
         if isFresh(cache, than: source) { return cache }
         guard let data = try? Data(contentsOf: source),
               let patched = patchWidths(data) else {
@@ -67,13 +67,14 @@ enum FontConverter {
 
     private static func cachedGeneratedPingFang(from sfui: URL) -> URL? {
         let base = sfui.deletingPathExtension().lastPathComponent
-        let cache = cacheDir.appendingPathComponent("\(base)-PingFangUI-conv3.ttc")
+        let cache = cacheDir.appendingPathComponent("\(base)-PingFangUI-conv4.ttc")
         if isFresh(cache, than: sfui) { return cache }
         guard let data = try? Data(contentsOf: sfui),
-              let ttc = makePingFangTTC(from: data) else {
+              let generated = makePingFangTTC(from: data) else {
             laramgr.shared.logmsg("[font-conv] 苹方槽生成失败（可能是 CFF/OTF 字体），中文可能不生效")
             return nil
         }
+        let ttc = patchWidths(generated) ?? generated
         do {
             try ttc.write(to: cache, options: .atomic)
             laramgr.shared.logmsg("[font-conv] 苹方槽已生成 \(cache.lastPathComponent) \(ttc.count)字节")
@@ -220,6 +221,7 @@ enum FontConverter {
     static func patchWidths(_ input: Data) -> Data? {
         guard let faceList = faces(input), !faceList.isEmpty else { return nil }
         var data = input
+        let isTTC = tag(input, 0) == "ttcf"
         var patchedEntries: [Int: Int] = [:] // hmtx 条目偏移 -> 新字宽（共享表只改一次）
         var touchedTables: [(entry: Int, offset: Int, length: Int)] = []
 
@@ -295,6 +297,13 @@ enum FontConverter {
                     } else if factor < 0.999 {
                         new = max(1, Int((Double(old) * factor).rounded()))
                     }
+                    // 实机量测（1.1.5 截图）：苹方槽中文 pitch≈2×字形宽，
+                    // 而 hmtx advance≈1.02×字形宽，即系统把苹方 CJK
+                    // advance 放大约 2 倍。TTC 中文 advance 减半补偿，
+                    // pitch 回到字形宽/0.98。SFUI 单字体不补偿（英文槽）。
+                    if isTTC, let n = new {
+                        new = max(1, Int((Double(n) * 0.5).rounded()))
+                    }
                 } else if (0x21...0x24F).contains(cp), gid < nH {
                     if (0x30...0x39).contains(cp), let digitAdvance {
                         new = digitAdvance
@@ -324,25 +333,25 @@ enum FontConverter {
             touchedTables.append(hmtx)
             touchedTables.append(hhea)
         }
-        // 抹掉原 SFUI 的可变字体/tracking 表标签：fvar/avar/gvar/STAT/meta
-        // 是原 SF 的可变轴（wdth/opsz/wght），字形已换成静态字体后系统仍按
-        // 可变轴缩放字距，实机表现为中文分太开、英文数字贴一块；
-        // trak/GPOS/kern 的 tracking/kerning 也会在字宽修正之上再叠加。
+        for (offset, new) in patchedEntries { putU16(&data, offset, new) }
+        // 移除原 SFUI 的可变字体/tracking 表：fvar/avar/gvar/STAT/meta
+        // 是原 SF 的可变轴，trak/GPOS/kern 会在字宽修正之上再叠加。
+        // 必须正规重建（删表+目录重排+校验和重算）：1.1.5 只把标签改成
+        // zzXX，表目录不再按标签排序，CoreText 二分查找 cmap/glyf/hmtx
+        // 全部落空，SFUI 失效、英文数字回退原字体（本地模拟已验证）。
+        let stripTags: Set<String> = ["trak", "GPOS", "kern", "fvar", "avar", "gvar", "STAT", "meta", "MERG"]
         var stripped = 0
         for face in faceList {
-            for t in ["trak", "GPOS", "kern", "fvar", "avar", "gvar", "STAT", "meta", "MERG"] {
-                if let table = face.tables[t] {
-                    let dummy = Array(String(format: "zz%02d", stripped % 100).utf8)
-                    data.replaceSubrange(table.entry..<(table.entry + 4), with: dummy)
-                    stripped += 1
-                }
-            }
+            for t in stripTags where face.tables[t] != nil { stripped += 1 }
         }
         if stripped > 0 {
-            laramgr.shared.logmsg("[font-conv] 已移除可变/tracking表 \(stripped) 个")
+            if let rebuilt = rebuildRemovingTables(data, remove: stripTags) {
+                laramgr.shared.logmsg("[font-conv] 已正规移除可变/tracking表 \(stripped) 个，目录重排")
+                laramgr.shared.logmsg("[font-conv] patchWidths 条目\(patchedEntries.count) isTTC=\(isTTC)")
+                return rebuilt
+            }
+            laramgr.shared.logmsg("[font-conv] 重建删表失败，保留原表只改字宽")
         }
-        guard !patchedEntries.isEmpty else { return data }
-        for (offset, new) in patchedEntries { putU16(&data, offset, new) }
         // 更新被改表的目录校验和（共享表多 face 目录都更新）
         var done = Set<Int>()
         for t in touchedTables where !done.contains(t.entry) {
@@ -350,13 +359,98 @@ enum FontConverter {
             putU32(&data, t.entry + 4, checksum(data, t.offset, t.length))
         }
         // 单字体文件重算 head checkSumAdjustment
-        if tag(data, 0) != "ttcf", let face = faceList.first, let head = face.tables["head"] {
+        if !isTTC, let face = faceList.first, let head = face.tables["head"] {
             putU32(&data, head.offset + 8, 0)
             let total = checksum(data, 0, data.count)
             putU32(&data, head.offset + 8, 0xB1B0AFBA &- total)
         }
-        laramgr.shared.logmsg("[font-conv] patchWidths 条目\(patchedEntries.count)")
+        laramgr.shared.logmsg("[font-conv] patchWidths 条目\(patchedEntries.count) isTTC=\(isTTC)")
         return data
+    }
+
+
+    /// 正规重建字体文件并移除指定表：表数据去重共享、目录按标签排序、
+    /// searchRange/entrySelector/rangeShift 与各表校验和重算、单字体
+    /// head checkSumAdjustment 重算；输出补零到原文件长度（覆写尺寸不变）。
+    private static func rebuildRemovingTables(_ input: Data, remove: Set<String>) -> Data? {
+        guard let faceList = faces(input), !faceList.isEmpty else { return nil }
+        let isTTC = tag(input, 0) == "ttcf"
+        struct UniqueTable { let tag: String; var bytes: Data; var offset: Int = 0 }
+        var uniques: [String: UniqueTable] = [:]
+        var faceEntries: [[(tag: String, key: String)]] = []
+        for face in faceList {
+            var entries: [(tag: String, key: String)] = []
+            for (t, table) in face.tables where !remove.contains(t) {
+                guard table.offset >= 0, table.length >= 0,
+                      table.offset + table.length <= input.count else { return nil }
+                let key = "\(table.offset)-\(table.length)-\(t)"
+                if uniques[key] == nil {
+                    var bytes = Data(input[table.offset..<(table.offset + table.length)])
+                    if t == "head", bytes.count >= 12 {
+                        // 目录校验和按 checkSumAdjustment=0 计算
+                        bytes[8] = 0; bytes[9] = 0; bytes[10] = 0; bytes[11] = 0
+                    }
+                    uniques[key] = UniqueTable(tag: t, bytes: bytes)
+                }
+                entries.append((t, key))
+            }
+            guard !entries.isEmpty else { return nil }
+            entries.sort { $0.tag < $1.tag }
+            faceEntries.append(entries)
+        }
+        func align4(_ v: Int) -> Int { (v + 3) & ~3 }
+        let headerSize = isTTC ? 12 + faceList.count * 4 : 0
+        var dirOffsets: [Int] = []
+        var cursor = headerSize
+        for entries in faceEntries {
+            dirOffsets.append(cursor)
+            cursor += 12 + entries.count * 16
+        }
+        // 表数据按 key 排序布局，保证输出确定性
+        for key in uniques.keys.sorted() {
+            cursor = align4(cursor)
+            uniques[key]?.offset = cursor
+            cursor += uniques[key]?.bytes.count ?? 0
+        }
+        guard cursor <= input.count else { return nil }
+        var out = Data(count: input.count)
+        if isTTC {
+            out.replaceSubrange(0..<4, with: Array("ttcf".utf8))
+            putU32(&out, 4, UInt32(u32(input, 4)))
+            putU32(&out, 8, UInt32(faceList.count))
+            for (i, dir) in dirOffsets.enumerated() {
+                putU32(&out, 12 + i * 4, UInt32(dir))
+            }
+        }
+        for key in uniques.keys.sorted() {
+            guard let u = uniques[key] else { continue }
+            out.replaceSubrange(u.offset..<(u.offset + u.bytes.count), with: u.bytes)
+        }
+        for (i, entries) in faceEntries.enumerated() {
+            let dir = dirOffsets[i]
+            putU32(&out, dir, UInt32(u32(input, faceList[i].dirOffset)))
+            let count = entries.count
+            var pow2 = 1, entrySelector = 0
+            while pow2 * 2 <= count { pow2 *= 2; entrySelector += 1 }
+            putU16(&out, dir + 4, count)
+            putU16(&out, dir + 6, pow2 * 16)
+            putU16(&out, dir + 8, entrySelector)
+            putU16(&out, dir + 10, count * 16 - pow2 * 16)
+            for (j, e) in entries.enumerated() {
+                guard let u = uniques[e.key] else { return nil }
+                let entry = dir + 12 + j * 16
+                out.replaceSubrange(entry..<(entry + 4), with: Array(e.tag.utf8))
+                putU32(&out, entry + 4, checksum(out, u.offset, u.bytes.count))
+                putU32(&out, entry + 8, UInt32(u.offset))
+                putU32(&out, entry + 12, UInt32(u.bytes.count))
+            }
+        }
+        if !isTTC, let headEntry = faceEntries.first?.first(where: { $0.tag == "head" }),
+           let head = uniques[headEntry.key] {
+            let total = checksum(out, 0, out.count)
+            putU32(&out, head.offset + 8, 0xB1B0AFBA &- total)
+        }
+        return out
     }
 
     // MARK: - 生成苹方 TTC
