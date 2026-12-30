@@ -48,7 +48,7 @@ enum FontConverter {
     private static func cachedConverted(_ source: URL) -> URL? {
         let base = source.deletingPathExtension().lastPathComponent
         let ext = source.pathExtension.isEmpty ? "ttf" : source.pathExtension
-        let cache = cacheDir.appendingPathComponent("\(base)-conv9.\(ext)")
+        let cache = cacheDir.appendingPathComponent("\(base)-conv10.\(ext)")
         if isFresh(cache, than: source) { return cache }
         guard let data = try? Data(contentsOf: source),
               let patched = patchWidths(data) else {
@@ -67,7 +67,7 @@ enum FontConverter {
 
     private static func cachedGeneratedPingFang(from sfui: URL) -> URL? {
         let base = sfui.deletingPathExtension().lastPathComponent
-        let cache = cacheDir.appendingPathComponent("\(base)-PingFangUI-conv9.ttc")
+        let cache = cacheDir.appendingPathComponent("\(base)-PingFangUI-conv10.ttc")
         if isFresh(cache, than: sfui) { return cache }
         guard let data = try? Data(contentsOf: sfui),
               let generated = makePingFangTTC(from: data) else {
@@ -260,7 +260,8 @@ enum FontConverter {
             func advance(_ gid: Int) -> Int {
                 u16(data, hmtx.offset + min(gid, nH - 1) * 4)
             }
-            // 中文收紧系数：字形宽/字宽中位数 -> 目标 1.02（1.1.3 的 0.92 太保守，实机间距仍大）
+            // 中文收紧系数：字形宽/字宽中位数 -> 目标占宽 0.90。
+            // 之前目标 0.98 太贴，宽字形会和邻字粘在一起；0.90 留约一成空隙。
             var ratios: [Double] = []
             var seen = Set<Int>()
             for (cp, gid) in cmap where (0x4E00...0x9FFF).contains(cp) && !seen.contains(gid) {
@@ -272,8 +273,10 @@ enum FontConverter {
             var factor = 1.0
             if ratios.count >= 100 {
                 let sorted = ratios.sorted()
-                let median = sorted[sorted.count / 2]
-                factor = min(0.92, max(0.60, median / 1.02))
+                // 取 75 分位而非中位数：共享字宽槽的字体没法逐字调，
+                // 按中位数算会让偏宽的那批字形贴邻字（实测约一成粘连）。
+                let p75 = sorted[sorted.count * 3 / 4]
+                factor = min(1.10, max(0.78, p75 / 0.90))
             }
             var maxAdvance = 0
             var seenGlyph = Set<Int>()
@@ -285,19 +288,34 @@ enum FontConverter {
                 var priority = 1
                 if isCJK(cp) {
                     priority = 2
-                    if gid < nH, let w = glyphBBoxWidth(gid) {
-                        // 独立条目按字形宽逐字收紧：目标字形占字宽 0.98
-                        let desired = Double(w) / 0.98
-                        new = max(1, Int(min(max(desired, Double(old) * 0.60), Double(old) * 0.92).rounded()))
+                    if gid >= nH {
+                        // gid>=nH 的字形共用 hmtx 最后一个条目（等宽中文）。
+                        // 绝不能逐字写这个共享槽：字典遍历顺序不定，
+                        // 最后写入的那个字决定全字体字距，偏窄时整片粘连。
+                        // 共享槽只写 75 分位系数算出的确定值。
+                        new = max(1, Int((Double(old) * factor).rounded()))
+                    } else if let w = glyphBBoxWidth(gid) {
+                        // 独立条目按字形宽逐字收紧：目标字形占字宽 0.90，
+                        // 比之前的 0.98 稍微分开一点，宽字形不再贴邻字。
+                        let desired = Double(w) / 0.90
+                        new = max(1, Int(min(max(desired, Double(old) * 0.78), Double(old) * 1.06).rounded()))
                     } else if factor < 0.999 {
                         new = max(1, Int((Double(old) * factor).rounded()))
                     }
                     // 实机量测（1.1.5 截图）：苹方槽中文 pitch≈2×字形宽，
                     // 而 hmtx advance≈1.02×字形宽，即系统把苹方 CJK
                     // advance 放大约 2 倍。TTC 中文 advance 减半补偿，
-                    // pitch 回到字形宽/0.98。
+                    // pitch 回到字形宽/0.90。
                     if let n = new {
                         new = max(1, Int((Double(n) * 0.5).rounded()))
+                    }
+                } else if (0x21...0x24F).contains(cp), gid < nH,
+                          let w = glyphBBoxWidth(gid) {
+                    // 英文/数字：字形占宽超过 0.86 的放宽到 0.86，
+                    // 上限原字宽 1.35 倍，避免贴在一起；原本够宽的不动。
+                    let desired = Double(w) / 0.86
+                    if desired > Double(old) {
+                        new = max(1, Int(min(desired, Double(old) * 1.35).rounded()))
                     }
                 }
                 if let new, new != old {
