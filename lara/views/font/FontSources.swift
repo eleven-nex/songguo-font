@@ -165,7 +165,7 @@ struct FontSourceRow: View {
                 AsyncImage(url: iconURL) { image in
                     image.resizable().scaledToFill()
                 } placeholder: {
-                    Image(systemName: "textformat").foregroundColor(.secondary)
+                    Image(systemName: "textformat").foregroundColor(.primary.opacity(0.72))
                         .environment(\.locale, Locale(identifier: "en_US"))
                 }
                 .frame(width: 40, height: 40)
@@ -179,13 +179,13 @@ struct FontSourceRow: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.name).font(.headline)
-                Text(entry.author).font(.caption).foregroundColor(.secondary)
+                Text(entry.author).font(.footnote).foregroundColor(.primary.opacity(0.72))
             }
             Spacer()
             if entry.isManual {
                 Text("本地添加")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
+                    .font(.footnote)
+                    .foregroundColor(.primary.opacity(0.72))
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .background(Color.secondary.opacity(0.12))
                     .clipShape(Capsule())
@@ -219,7 +219,7 @@ struct AuthorFontsView: View {
                 }
             } else if let repoData {
                 if repoData.fonts.isEmpty {
-                    Text("这个源里还没有字体。").foregroundColor(.secondary)
+                    Text("这个源里还没有字体。").foregroundColor(.primary.opacity(0.72))
                 }
                 ForEach(repoData.fonts) { font in
                     repofontrow(mgr: mgr, repo: repoData, font: font, repostore: repostore, resultMessage: $resultMessage)

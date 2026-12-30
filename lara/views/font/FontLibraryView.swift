@@ -263,7 +263,7 @@ struct FontLibraryView: View {
                             HStack(spacing: 10) {
                                 Image(systemName: "textformat")
                                     .environment(\.locale, Locale(identifier: "en_US"))
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(.primary.opacity(0.72))
                                 Text(font.name)
                                     .font(viewfontfile(path: font.path, size: 17))
                                 Spacer()
@@ -281,7 +281,7 @@ struct FontLibraryView: View {
                                     applyingLocal = name
                                     mgr.logmsg("[font-conv] local apply \(name) 开始后台转换")
                                     Task.detached(priority: .userInitiated) {
-                                        let converted = FontConverter.convert(sfui: url, pingfang: nil)
+                                        let converted = FontConverter.convert(sfui: url)
                                         await MainActor.run {
                                             let result: (ok: Bool, message: String)
                                             if target == .standard {
@@ -558,7 +558,7 @@ struct repofontrow: View {
                 if let sample = sampleFont(localurl: localurl) {
                     Text("永字八法 天地人和 Aa 123")
                         .font(sample)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.primary.opacity(0.72))
                         .lineLimit(1)
                 }
                 if downloading {
@@ -566,21 +566,21 @@ struct repofontrow: View {
                         ProgressView(value: progress)
                             .frame(maxWidth: 160)
                         Text("下载中 \(Int(progress * 100))%")
-                            .font(.caption).foregroundColor(.secondary).monospacedDigit()
+                            .font(.footnote).foregroundColor(.primary.opacity(0.72)).monospacedDigit()
                     } else {
                         HStack(spacing: 6) {
                             ProgressView().scaleEffect(0.8)
-                            Text("下载中…").font(.caption).foregroundColor(.secondary)
+                            Text("下载中…").font(.footnote).foregroundColor(.primary.opacity(0.72))
                         }
                     }
                 } else if applying {
                     HStack(spacing: 6) {
                         ProgressView().scaleEffect(0.8)
-                        Text("转换字体中，请稍等…").font(.caption).foregroundColor(.secondary)
+                        Text("转换字体中，请稍等…").font(.footnote).foregroundColor(.primary.opacity(0.72))
                     }
                 } else if downloaded {
                     Label("已下载", systemImage: "checkmark.circle.fill")
-                        .font(.caption).foregroundColor(.green)
+                        .font(.footnote).foregroundColor(.green)
                 }
             }
             Spacer()
@@ -625,13 +625,7 @@ struct repofontrow: View {
             downloaded = false
             return
         }
-        if font.pingfang != nil {
-            guard let pf = localpingfangurl(repo: repo, font: font),
-                  FileManager.default.fileExists(atPath: pf.path) else {
-                downloaded = false
-                return
-            }
-        }
+        // 只认主字体：苹方槽由本地 App 应用时统一拆，不再下载现成苹方包。
         downloaded = true
     }
 
@@ -688,12 +682,11 @@ struct repofontrow: View {
             return
         }
         applying = true
-        let pingfang = localpingfangurl(repo: repo, font: font)
         let name = font.name
         // 转换放后台线程，界面显示「转换中」不卡；覆写回主线程做。
         mgr.logmsg("[font-conv] apply \(name) 开始后台转换")
         Task.detached(priority: .userInitiated) {
-            let converted = FontConverter.convert(sfui: localurl, pingfang: pingfang)
+            let converted = FontConverter.convert(sfui: localurl)
             await MainActor.run {
                 mgr.logmsg("[font-conv] apply \(name) sfui=\(converted.sfui.lastPathComponent) pingfang=\(converted.pingfang?.lastPathComponent ?? "nil")")
                 let result = FontOverwriteSafety.backupAndOverwriteDual(mgr: mgr, sfuiURL: converted.sfui, pingfangURL: converted.pingfang)
@@ -713,17 +706,6 @@ private func localfonturl(repo: fontrepodata, font: fontrepofont) -> URL? {
     let repoDir = docs.appendingPathComponent("FontRepos")
         .appendingPathComponent(sanitizefilename(repo.name))
     return repoDir.appendingPathComponent(remoteurl.lastPathComponent)
-}
-
-private func localpingfangurl(repo: fontrepodata, font: fontrepofont) -> URL? {
-    guard let pingfang = font.pingfang, let remoteurl = URL(string: pingfang) else { return nil }
-    let fm = FileManager.default
-    let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
-    let repoDir = docs.appendingPathComponent("FontRepos")
-        .appendingPathComponent(sanitizefilename(repo.name))
-    // v1.1.2 苹方文件已更新（补系统私有字体名），本地缓存改名强制重新下载，旧缓存不再使用。
-    let base = (remoteurl.lastPathComponent as NSString).deletingPathExtension
-    return repoDir.appendingPathComponent(base + "-v2.ttc")
 }
 
 private func sanitizefilename(_ name: String) -> String {
@@ -823,9 +805,7 @@ final class fontrepostore: ObservableObject {
     func dlfont(_ font: fontrepofont, repo: fontrepodata) async -> Bool {
         guard let remoteurl = URL(string: font.url) else { return false }
         guard let localurl = localfonturl(repo: repo, font: font) else { return false }
-        let pfLocal = localpingfangurl(repo: repo, font: font)
-        if FileManager.default.fileExists(atPath: localurl.path),
-           pfLocal == nil || FileManager.default.fileExists(atPath: pfLocal!.path) { return true }
+        if FileManager.default.fileExists(atPath: localurl.path) { return true }
 
         await MainActor.run {
             downloading.insert(font.url)
@@ -871,16 +851,7 @@ final class fontrepostore: ObservableObject {
                 if ok { break }
             }
         }
-        // 中文苹方槽文件一起下，缺了中文不生效。
-        if ok, let pingfang = font.pingfang, let pfLocal,
-           !FileManager.default.fileExists(atPath: pfLocal.path) {
-            var pfOK = false
-            for urlString in AppConfig.lineFallbackURLs(for: pingfang) {
-                pfOK = await attempt(urlString, to: pfLocal, kind: "苹方")
-                if pfOK { break }
-            }
-            ok = pfOK
-        }
+        // 只下主字体：苹方槽由本地 App 应用时统一拆，不再下现成苹方包。
         if !ok {
             await MainActor.run {
                 if let idx = repos.firstIndex(where: { $0.data?.name == repo.name }) {

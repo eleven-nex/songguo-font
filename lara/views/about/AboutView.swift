@@ -28,8 +28,8 @@ struct AboutView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
                         VStack(alignment: .leading, spacing: 3) {
                             Text(AppConfig.appName).font(.title3.bold())
-                            Text(AppConfig.maker).foregroundColor(.secondary)
-                            Text("版本 \(versionText)").font(.caption).foregroundColor(.secondary)
+                            Text(AppConfig.maker).foregroundColor(.primary.opacity(0.72))
+                            Text("版本 \(versionText)").font(.footnote).foregroundColor(.primary.opacity(0.72))
                         }
                     }
                     .padding(.vertical, 4)
@@ -77,7 +77,7 @@ struct AboutView: View {
                     }
                     Text("遵循 GNU AGPL-3.0 协议，源码公开，LICENSE 见仓库根目录。偏移配置由上游签名，本 App 仅镜像托管并校验签名。")
                         .font(.subheadline)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.primary.opacity(0.72))
                 }
 
                 Section {

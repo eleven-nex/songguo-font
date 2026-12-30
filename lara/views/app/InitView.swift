@@ -38,7 +38,7 @@ struct InitView: View {
                                 .foregroundColor(.green)
                         } else if fetchingProfile {
                             HStack(spacing: 6) { Text("检测中"); ProgressView() }
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.primary.opacity(0.72))
                         } else {
                             Label("暂不支持", systemImage: "xmark.circle.fill")
                                 .foregroundColor(.red)
@@ -135,13 +135,13 @@ struct InitView: View {
                 } else if state == .failed {
                     Image(systemName: "xmark").font(.caption.bold()).foregroundColor(.white)
                 } else {
-                    Text("\(index)").font(.caption.bold()).foregroundColor(.secondary)
+                    Text("\(index)").font(.caption.bold()).foregroundColor(.primary.opacity(0.72))
                 }
             }
             Text(title)
             Spacer()
             if let detail {
-                Text(detail).foregroundColor(.secondary).monospacedDigit()
+                Text(detail).foregroundColor(.primary.opacity(0.72)).monospacedDigit()
             }
         }
     }

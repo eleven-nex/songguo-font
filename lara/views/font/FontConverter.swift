@@ -8,9 +8,11 @@
 //     ≈-0.2em 叠加，英文/数字 pitch 被压到字形宽以下黏成一团
 //     （35 款云端字体 30 款 UPM≠2048，全部中招）。清零后字宽
 //     回到字体原设计。苹方 TTC 做中文收紧+advance 减半补偿。
-//  2) 苹方双槽位：没有现成苹方文件时（如本地导入），从主字体
-//     现场生成 112 face 的 PingFangUI.ttc（公开名 + 系统私有
-//     .PingFangUIText/.PingFangUIDisplay 名），中文才能生效。
+//  2) 苹方双槽位：不管云端还是本地，只认主字体一个入口，应用时
+//     本地 App 统一从主字体现场生成 112 face 的 PingFangUI.ttc
+//     （公开名 + 系统私有 .PingFangUIText/.PingFangUIDisplay 名），
+//     中文才能生效。云端配置里的现成苹方文件不再下载、不再使用，
+//     拆法永远只有一套（2026-12-31 十一拍板）。
 //
 //  转换结果缓存到 Documents/ConvertedFonts，源文件没变就复用。
 //  转换失败时回退用原文件，不挡应用。
@@ -22,13 +24,10 @@ enum FontConverter {
 
     // MARK: - 对外入口
 
-    /// SFUI 只清零 trak（治英文/数字黏连）；苹方文件中文减半，
-    /// pingfang 为 nil 时现场生成苹方槽文件。
-    static func convert(sfui: URL, pingfang: URL?) -> (sfui: URL, pingfang: URL?) {
+    /// SFUI 只清零 trak（治英文/数字黏连）；苹方槽一律由本地 App
+    /// 从主字体现场生成再做中文减半，云端/本地同一套拆法。
+    static func convert(sfui: URL) -> (sfui: URL, pingfang: URL?) {
         let fixedSFUI = cachedTrakZeroed(sfui) ?? sfui
-        if let pingfang {
-            return (fixedSFUI, cachedConverted(pingfang) ?? pingfang)
-        }
         return (fixedSFUI, cachedGeneratedPingFang(from: sfui))
     }
 
@@ -37,18 +36,114 @@ enum FontConverter {
     private static func cachedTrakZeroed(_ source: URL) -> URL? {
         let base = source.deletingPathExtension().lastPathComponent
         let ext = source.pathExtension.isEmpty ? "ttf" : source.pathExtension
-        let cache = cacheDir.appendingPathComponent("\(base)-SFUI-conv13.\(ext)")
+        let cache = cacheDir.appendingPathComponent("\(base)-SFUI-conv14.\(ext)")
         if isFresh(cache, than: source) { return cache }
         guard let data = try? Data(contentsOf: source),
-              let patched = zeroTrak(data) else { return nil }
+              let patched = patchSFUI(data) else { return nil }
         do {
             try patched.write(to: cache, options: .atomic)
-            laramgr.shared.logmsg("[font-conv] SFUI trak 已清零 \(source.lastPathComponent) -> \(cache.lastPathComponent)")
+            laramgr.shared.logmsg("[font-conv] SFUI 已修正(trak清零+wdth中和+英文放宽) \(source.lastPathComponent) -> \(cache.lastPathComponent)")
             return cache
         } catch {
             laramgr.shared.logmsg("[font-conv] SFUI 转换缓存写入失败: \(error.localizedDescription)")
             return nil
         }
+    }
+
+
+    /// SFUI 整批修正（原地改数值，不删表不改名）：trak 清零 +
+    /// wdth 可变轴中和（防系统按压缩宽度缩放英文 pitch，云端黏连）+
+    /// 英文/数字字宽放宽到墨迹占宽 0.80（治贴紧）。本地字体走同一套。
+    static func patchSFUI(_ input: Data) -> Data? {
+        guard tag(input, 0) != "ttcf", let face = faces(input)?.first else { return nil }
+        var data = zeroTrak(input) ?? input
+        var touched: [(entry: Int, offset: Int, length: Int)] = []
+        // wdth 轴中和：fvar min/max 收拢到 default，实例坐标改 default，
+        // avar 对应轴映射输出全置 0。
+        if let fvar = face.tables["fvar"] {
+            let axesOff = fvar.offset + u16(data, fvar.offset + 4)
+            let axisCount = u16(data, fvar.offset + 8)
+            let axisSize = u16(data, fvar.offset + 10)
+            let instCount = u16(data, fvar.offset + 12)
+            let instSize = u16(data, fvar.offset + 14)
+            for a in 0..<axisCount {
+                let rec = axesOff + a * axisSize
+                guard tag(data, rec) == "wdth" else { continue }
+                let def = u32(data, rec + 8)
+                putU32(&data, rec + 4, UInt32(def))
+                putU32(&data, rec + 12, UInt32(def))
+                let instBase = axesOff + axisCount * axisSize
+                for i in 0..<instCount {
+                    let coord = instBase + i * instSize + 4 + a * 4
+                    if coord + 4 <= fvar.offset + fvar.length { putU32(&data, coord, UInt32(def)) }
+                }
+                if let avar = face.tables["avar"] {
+                    var p = avar.offset + 8
+                    for ax in 0..<axisCount {
+                        let pairs = u16(data, p); p += 2
+                        for _ in 0..<pairs {
+                            if ax == a { putU16(&data, p + 2, 0) }
+                            p += 4
+                        }
+                    }
+                    touched.append(avar)
+                }
+                touched.append(fvar)
+                laramgr.shared.logmsg("[font-conv] wdth 轴中和")
+            }
+        }
+        // 英文/数字放宽 + 空格保底
+        if let hmtx = face.tables["hmtx"], let hhea = face.tables["hhea"],
+           let maxp = face.tables["maxp"], let head = face.tables["head"],
+           let glyf = face.tables["glyf"], let loca = face.tables["loca"],
+           let cmap = parseCmap(data, face) {
+            let upm = max(1, u16(data, head.offset + 18))
+            let numGlyphs = u16(data, maxp.offset + 4)
+            let nH = max(1, u16(data, hhea.offset + 34))
+            let locaFormat = i16(data, head.offset + 50)
+            func bboxW(_ gid: Int) -> Int? {
+                guard gid >= 0, gid < numGlyphs else { return nil }
+                let start: Int, end: Int
+                if locaFormat == 0 {
+                    start = u16(data, loca.offset + gid * 2) * 2
+                    end = u16(data, loca.offset + (gid + 1) * 2) * 2
+                } else {
+                    start = u32(data, loca.offset + gid * 4)
+                    end = u32(data, loca.offset + (gid + 1) * 4)
+                }
+                guard end > start, start + 10 <= glyf.length else { return nil }
+                let g = glyf.offset + start
+                let w = i16(data, g + 6) - i16(data, g + 2)
+                return w > 0 ? w : nil
+            }
+            var entryValue: [Int: Int] = [:]
+            for (cp, gid) in cmap where (0x20...0x24F).contains(cp) {
+                let old = u16(data, hmtx.offset + min(gid, nH - 1) * 4)
+                guard old > 0 else { continue }
+                var new = old
+                if cp == 0x20 {
+                    new = max(old, Int(Double(upm) * 0.28))
+                } else if let w = bboxW(gid) {
+                    let desired = Double(w) / 0.80
+                    if desired > Double(old) {
+                        new = Int(min(desired, Double(old) * 1.5).rounded())
+                    }
+                }
+                if new > old {
+                    let off = hmtx.offset + min(gid, nH - 1) * 4
+                    entryValue[off] = max(entryValue[off] ?? 0, new)
+                }
+            }
+            for (off, v) in entryValue { putU16(&data, off, v) }
+            if !entryValue.isEmpty { touched.append(hmtx) }
+            laramgr.shared.logmsg("[font-conv] SFUI 英文放宽条目 \(entryValue.count)")
+        }
+        var done = Set<Int>()
+        for t in touched where !done.contains(t.entry) {
+            done.insert(t.entry)
+            putU32(&data, t.entry + 4, checksum(data, t.offset, t.length))
+        }
+        return data == input ? nil : data
     }
 
     static func zeroTrak(_ input: Data) -> Data? {
@@ -98,29 +193,9 @@ enum FontConverter {
         return cDate >= sDate
     }
 
-    private static func cachedConverted(_ source: URL) -> URL? {
-        let base = source.deletingPathExtension().lastPathComponent
-        let ext = source.pathExtension.isEmpty ? "ttf" : source.pathExtension
-        let cache = cacheDir.appendingPathComponent("\(base)-conv13.\(ext)")
-        if isFresh(cache, than: source) { return cache }
-        guard let data = try? Data(contentsOf: source),
-              let patched = patchWidths(data) else {
-            laramgr.shared.logmsg("[font-conv] 字宽转换失败，用原文件 \(source.lastPathComponent)")
-            return nil
-        }
-        do {
-            try patched.write(to: cache, options: .atomic)
-            laramgr.shared.logmsg("[font-conv] 字宽已转换 \(source.lastPathComponent) -> \(cache.lastPathComponent) \(patched.count)字节")
-            return cache
-        } catch {
-            laramgr.shared.logmsg("[font-conv] 转换缓存写入失败: \(error.localizedDescription)")
-            return nil
-        }
-    }
-
     private static func cachedGeneratedPingFang(from sfui: URL) -> URL? {
         let base = sfui.deletingPathExtension().lastPathComponent
-        let cache = cacheDir.appendingPathComponent("\(base)-PingFangUI-conv13.ttc")
+        let cache = cacheDir.appendingPathComponent("\(base)-PingFangUI-conv14.ttc")
         if isFresh(cache, than: sfui) { return cache }
         guard let data = try? Data(contentsOf: sfui),
               let generated = makePingFangTTC(from: data) else {
@@ -410,7 +485,7 @@ enum FontConverter {
             if ratios.count >= 100 {
                 let sorted = ratios.sorted()
                 let median = sorted[sorted.count / 2]
-                factor = min(1.05, max(0.85, median / 0.92))
+                factor = min(1.12, max(0.88, median / 0.88))
             }
             var maxAdvance = 0
             let gidClasses = classifyGlyphs(cmap)
@@ -437,18 +512,30 @@ enum FontConverter {
                         new = max(1, Int((Double(n) * 0.5).rounded()))
                     }
                 } else if cls == .punct {
-                    // 标点括号不减半、不乘系数，保持原设计字宽；
-                    // 即使与原值相等也要占住条目，防共享条目被别的
-                    // 分类改写串位（冲突字体已在上面展开 hmtx）。
+                    // 标点占位按墨迹右缘收：原 advance 全宽 1em，
+                    // 墨迹只占一部分，后面空一大截（实测投诉）。
+                    // 新宽 = xMax + 0.08em，下限 0.45em 上限原宽；
+                    // 左括号墨迹靠右，xMax 大自然留够、不黏后字，
+                    // 前字侧靠汉字系数放宽拉开。占住条目防串位。
                     priority = 2
-                    new = old
+                    let upm = max(1, u16(data, head.offset + 18))
+                    if let w = glyphBBoxWidth(gid) {
+                        let g = glyf.offset // bbox 宽度已含左右，xMax 近似用 lsb+墨迹宽
+                        _ = g
+                        let lsb = gid < nH ? i16(data, hmtx.offset + gid * 4 + 2) : 0
+                        let xMax = max(w, lsb + w)
+                        new = min(old, max(Int(Double(upm) * 0.45),
+                                           xMax + Int(Double(upm) * 0.08)))
+                    } else {
+                        new = old
+                    }
                 } else if latinGlyphs.contains(gid), gid < nH,
                           let w = glyphBBoxWidth(gid) {
                     // 英文/数字：字形占宽超过 0.86 的放宽到 0.86，
                     // 上限原字宽 1.35 倍，避免贴在一起；原本够宽的不动。
-                    let desired = Double(w) / 0.86
+                    let desired = Double(w) / 0.80
                     if desired > Double(old) {
-                        new = max(1, Int(min(desired, Double(old) * 1.35).rounded()))
+                        new = max(1, Int(min(desired, Double(old) * 1.5).rounded()))
                     }
                 }
                 if let new, new != old || priority >= 2 {

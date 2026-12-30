@@ -45,8 +45,7 @@ struct lara: App {
 
                 FontLibraryView(mgr: mgr)
                     .tabItem {
-                        Label("字体库", systemImage: "textformat")
-                            .environment(\.locale, Locale(identifier: "en_US"))
+                        Label("字体库", systemImage: "character.book.closed.fill")
                     }
                     .tag(1)
 
@@ -57,6 +56,7 @@ struct lara: App {
                     .tag(2)
             }
             .environmentObject(mgr)
+            .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 64) }
             .overlay {
                 if mgr.showrespring {
                     respringview()
