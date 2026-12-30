@@ -678,7 +678,9 @@ private func localpingfangurl(repo: fontrepodata, font: fontrepofont) -> URL? {
     let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
     let repoDir = docs.appendingPathComponent("FontRepos")
         .appendingPathComponent(sanitizefilename(repo.name))
-    return repoDir.appendingPathComponent(remoteurl.lastPathComponent)
+    // v1.1.2 苹方文件已更新（补系统私有字体名），本地缓存改名强制重新下载，旧缓存不再使用。
+    let base = (remoteurl.lastPathComponent as NSString).deletingPathExtension
+    return repoDir.appendingPathComponent(base + "-v2.ttc")
 }
 
 private func sanitizefilename(_ name: String) -> String {
