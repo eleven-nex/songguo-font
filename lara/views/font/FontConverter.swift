@@ -48,7 +48,7 @@ enum FontConverter {
     private static func cachedConverted(_ source: URL) -> URL? {
         let base = source.deletingPathExtension().lastPathComponent
         let ext = source.pathExtension.isEmpty ? "ttf" : source.pathExtension
-        let cache = cacheDir.appendingPathComponent("\(base)-conv5.\(ext)")
+        let cache = cacheDir.appendingPathComponent("\(base)-conv6.\(ext)")
         if isFresh(cache, than: source) { return cache }
         guard let data = try? Data(contentsOf: source),
               let patched = patchWidths(data) else {
@@ -67,7 +67,7 @@ enum FontConverter {
 
     private static func cachedGeneratedPingFang(from sfui: URL) -> URL? {
         let base = sfui.deletingPathExtension().lastPathComponent
-        let cache = cacheDir.appendingPathComponent("\(base)-PingFangUI-conv5.ttc")
+        let cache = cacheDir.appendingPathComponent("\(base)-PingFangUI-conv6.ttc")
         if isFresh(cache, than: sfui) { return cache }
         guard let data = try? Data(contentsOf: sfui),
               let generated = makePingFangTTC(from: data) else {
@@ -222,7 +222,10 @@ enum FontConverter {
         guard let faceList = faces(input), !faceList.isEmpty else { return nil }
         var data = input
         let isTTC = tag(input, 0) == "ttcf"
-        var patchedEntries: [Int: Int] = [:] // hmtx 条目偏移 -> 新字宽（共享表只改一次）
+        // hmtx 条目偏移 -> (优先级, 新字宽)。共享条目（gid>=nH 共用
+        // 最后一个条目）只能写一个值：SFUI 英文优先（英文槽，中文走
+        // 苹方槽），苹方 TTC 中文优先（减半补偿不能被英文放宽占掉）。
+        var patchedEntries: [Int: (priority: Int, value: Int)] = [:]
         var touchedTables: [(entry: Int, offset: Int, length: Int)] = []
 
         for face in faceList {
@@ -289,8 +292,15 @@ enum FontConverter {
                 let old = advance(gid)
                 guard old > 0 else { continue }
                 var new: Int? = nil
+                var priority = 1
                 if isCJK(cp) {
-                    if gid < nH, let w = glyphBBoxWidth(gid) {
+                    priority = isTTC ? 2 : 1
+                    if !isTTC, gid >= nH {
+                        // SFUI 共享条目不做中文收紧：该条目可能同时是
+                        // 英文/数字的字宽，收紧会让英文重叠；SFUI 中文
+                        // 本就走苹方槽，这里跳过不影响中文显示。
+                        new = nil
+                    } else if gid < nH, let w = glyphBBoxWidth(gid) {
                         // 独立条目按字形宽逐字收紧：目标字形占字宽 0.98
                         let desired = Double(w) / 0.98
                         new = max(1, Int(min(max(desired, Double(old) * 0.60), Double(old) * 0.92).rounded()))
@@ -304,7 +314,10 @@ enum FontConverter {
                     if isTTC, let n = new {
                         new = max(1, Int((Double(n) * 0.5).rounded()))
                     }
-                } else if (0x21...0x24F).contains(cp), gid < nH {
+                } else if (0x21...0x24F).contains(cp), isTTC ? gid < nH : true {
+                    // SFUI 英文优先，包括共享条目上的英文/数字；
+                    // TTC 里英文不占共享条目，避免冲掉中文减半。
+                    priority = isTTC ? 1 : 2
                     if (0x30...0x39).contains(cp), let digitAdvance {
                         new = digitAdvance
                     } else if let w = glyphBBoxWidth(gid) {
@@ -316,11 +329,16 @@ enum FontConverter {
                 }
                 if let new, new != old {
                     let entryOffset = hmtx.offset + min(gid, nH - 1) * 4
-                    // nH 小于字形数时，>=nH 的字形共用最后一个 hmtx 条目；
-                    // 中文收紧必须覆盖该共享条目，不能被某个拉丁字形的放宽先占
-                    // （1.1.3 first-wins 导致 nH 小的字体中文完全没收紧）。
-                    if isCJK(cp) || patchedEntries[entryOffset] == nil {
-                        patchedEntries[entryOffset] = new
+                    // 共享条目按优先级写：SFUI 英文(2)压中文(1)，
+                    // 苹方 TTC 中文(2)压英文(1)。同优先级英文取最大值，
+                    // 保证共享同一条目的英文都不重叠。
+                    if let existing = patchedEntries[entryOffset] {
+                        if priority > existing.priority
+                            || (priority == existing.priority && priority == 2 && !isTTC && new > existing.value) {
+                            patchedEntries[entryOffset] = (priority, new)
+                        }
+                    } else {
+                        patchedEntries[entryOffset] = (priority, new)
                     }
                     maxAdvance = max(maxAdvance, new)
                 } else {
@@ -333,7 +351,7 @@ enum FontConverter {
             touchedTables.append(hmtx)
             touchedTables.append(hhea)
         }
-        for (offset, new) in patchedEntries { putU16(&data, offset, new) }
+        for (offset, patch) in patchedEntries { putU16(&data, offset, patch.value) }
         // SFUI 不删表：1.1.6 正规重建删可变表仍被 CoreText 拒，
         // 英文数字回退原字体。只改 hmtx 字宽，表结构原样保留
         // （1.1.4 英文有效就是这个状态）。trak 会叠加 tracking，
