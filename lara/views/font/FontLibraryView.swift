@@ -275,7 +275,15 @@ struct FontLibraryView: View {
                                         return
                                     }
                                     let url = URL(fileURLWithPath: font.path)
-                                    let result = FontOverwriteSafety.backupAndOverwrite(mgr: mgr, target: selectedTarget.path, sourceURL: url)
+                                    // 本地导入也自动转换字宽；全局范围时生成苹方槽双覆写，中文一起生效。
+                                    let result: (ok: Bool, message: String)
+                                    if selectedTarget == .standard {
+                                        let converted = FontConverter.convert(sfui: url, pingfang: nil)
+                                        result = FontOverwriteSafety.backupAndOverwriteDual(mgr: mgr, sfuiURL: converted.sfui, pingfangURL: converted.pingfang)
+                                    } else {
+                                        let converted = FontConverter.convert(sfui: url, pingfang: nil)
+                                        result = FontOverwriteSafety.backupAndOverwrite(mgr: mgr, target: selectedTarget.path, sourceURL: converted.sfui)
+                                    }
                                     if result.ok { mgr.logmsg("font changed to \(font.name)") } else { mgr.logmsg("font overwrite refused: \(result.message)") }
                                     resultMessage = result.ok ? "已换成「\(font.name)」，正在注销桌面生效。" : result.message
                                     if result.ok { mgr.respring() }
@@ -655,7 +663,9 @@ struct repofontrow: View {
             resultMessage = "字体文件不见了，重新下载再试。"
             return
         }
-        let result = FontOverwriteSafety.backupAndOverwriteDual(mgr: mgr, sfuiURL: localurl, pingfangURL: localpingfangurl(repo: repo, font: font))
+        // 应用前自动转换字宽（中文收紧/英文数字放宽）；无苹方文件时现场生成双槽位。
+        let converted = FontConverter.convert(sfui: localurl, pingfang: localpingfangurl(repo: repo, font: font))
+        let result = FontOverwriteSafety.backupAndOverwriteDual(mgr: mgr, sfuiURL: converted.sfui, pingfangURL: converted.pingfang)
         applying = false
         if result.ok { mgr.logmsg("font changed to \(font.name)") } else { mgr.logmsg("font overwrite refused: \(result.message)") }
         resultMessage = result.ok ? "已换成「\(font.name)」，正在注销桌面生效。" : result.message
@@ -797,13 +807,34 @@ final class fontrepostore: ObservableObject {
 
         let url = font.url
         // 顺序 fallback：先下载所在线路，失败才切另一条线路同路径，不并发不合并。
+        // 每次尝试都记日志：线路/地址/状态/耗时/大小，失败记原因，方便排查慢和失败。
+        func attempt(_ urlString: String, to local: URL, kind: String) async -> Bool {
+            guard let u = URL(string: urlString) else {
+                laramgr.shared.logmsg("[font-dl] \(font.name) \(kind) 地址无效 url=\(urlString)")
+                return false
+            }
+            let line = urlString.hasPrefix(AppConfig.dataPrimaryBase) ? "线路1(zy)"
+                : urlString.hasPrefix(AppConfig.dataGitHubBase) ? "线路2(GitHub)" : "其他源"
+            let start = Date()
+            let result = await FontDownloader.download(from: u, to: local) { value in
+                Task { @MainActor in self.downloadProgress[url] = value }
+            }
+            let elapsed = Date().timeIntervalSince(start)
+            let sizeText = result.bytes >= 0 ? "\(result.bytes)字节" : "未知"
+            if result.ok {
+                laramgr.shared.logmsg(String(format: "[font-dl] %@ %@ %@ 成功 status=%d 耗时=%.1fs 大小=%@ url=%@",
+                                             font.name, kind, line, result.status, elapsed, sizeText, urlString))
+            } else {
+                laramgr.shared.logmsg(String(format: "[font-dl] %@ %@ %@ 失败 status=%d 耗时=%.1fs 大小=%@ 原因=%@ url=%@",
+                                             font.name, kind, line, result.status, elapsed, sizeText,
+                                             result.reason ?? "未知", urlString))
+            }
+            return result.ok
+        }
         var ok = FileManager.default.fileExists(atPath: localurl.path)
         if !ok {
             for urlString in AppConfig.lineFallbackURLs(for: font.url) {
-                guard let u = URL(string: urlString) else { continue }
-                ok = await FontDownloader.download(from: u, to: localurl) { [weak self] value in
-                    Task { @MainActor in self?.downloadProgress[url] = value }
-                }
+                ok = await attempt(urlString, to: localurl, kind: "主字体")
                 if ok { break }
             }
         }
@@ -812,10 +843,7 @@ final class fontrepostore: ObservableObject {
            !FileManager.default.fileExists(atPath: pfLocal.path) {
             var pfOK = false
             for urlString in AppConfig.lineFallbackURLs(for: pingfang) {
-                guard let u = URL(string: urlString) else { continue }
-                pfOK = await FontDownloader.download(from: u, to: pfLocal) { [weak self] value in
-                    Task { @MainActor in self?.downloadProgress[url] = value }
-                }
+                pfOK = await attempt(urlString, to: pfLocal, kind: "苹方")
                 if pfOK { break }
             }
             ok = pfOK
@@ -841,14 +869,24 @@ final class fontrepostore: ObservableObject {
 
 
 /// 带进度的字体下载：URLSessionDownloadDelegate 回报百分比。
+private struct FontDownloadResult {
+    let ok: Bool
+    let status: Int
+    let bytes: Int64
+    let reason: String?
+}
+
 private final class FontDownloader: NSObject, URLSessionDownloadDelegate {
-    private var continuation: CheckedContinuation<Bool, Never>?
+    private var continuation: CheckedContinuation<FontDownloadResult, Never>?
     private var destination: URL?
     private var onProgress: ((Double) -> Void)?
     private var session: URLSession?
+    private var status: Int = 0
+    private var bytes: Int64 = -1
+    private var reason: String?
 
     static func download(from remote: URL, to local: URL,
-                         onProgress: @escaping (Double) -> Void) async -> Bool {
+                         onProgress: @escaping (Double) -> Void) async -> FontDownloadResult {
         let downloader = FontDownloader()
         return await withCheckedContinuation { continuation in
             downloader.continuation = continuation
@@ -862,21 +900,27 @@ private final class FontDownloader: NSObject, URLSessionDownloadDelegate {
 
     private func finish(_ ok: Bool) {
         session?.finishTasksAndInvalidate()
-        continuation?.resume(returning: ok)
+        continuation?.resume(returning: FontDownloadResult(ok: ok, status: status, bytes: bytes, reason: reason))
         continuation = nil
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                     didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
                     totalBytesExpectedToWrite: Int64) {
+        bytes = totalBytesWritten
         guard totalBytesExpectedToWrite > 0 else { return }
         onProgress?(Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                     didFinishDownloadingTo location: URL) {
-        guard let destination else { finish(false); return }
-        if let http = downloadTask.response as? HTTPURLResponse, http.statusCode != 200 {
+        if let http = downloadTask.response as? HTTPURLResponse { status = http.statusCode }
+        if let size = try? FileManager.default.attributesOfItem(atPath: location.path)[.size] as? NSNumber {
+            bytes = size.int64Value
+        }
+        guard let destination else { reason = "无目标路径"; finish(false); return }
+        if status != 0 && status != 200 {
+            reason = "HTTP \(status)"
             finish(false)
             return
         }
@@ -890,12 +934,17 @@ private final class FontDownloader: NSObject, URLSessionDownloadDelegate {
             try fm.moveItem(at: location, to: destination)
             finish(true)
         } catch {
+            reason = "保存失败: \(error.localizedDescription)"
             finish(false)
         }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     didCompleteWithError error: Error?) {
-        if error != nil { finish(false) }
+        if let error {
+            if let http = task.response as? HTTPURLResponse { status = http.statusCode }
+            reason = error.localizedDescription
+            finish(false)
+        }
     }
 }
