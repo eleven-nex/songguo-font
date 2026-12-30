@@ -48,7 +48,7 @@ enum FontConverter {
     private static func cachedConverted(_ source: URL) -> URL? {
         let base = source.deletingPathExtension().lastPathComponent
         let ext = source.pathExtension.isEmpty ? "ttf" : source.pathExtension
-        let cache = cacheDir.appendingPathComponent("\(base)-conv6.\(ext)")
+        let cache = cacheDir.appendingPathComponent("\(base)-conv7.\(ext)")
         if isFresh(cache, than: source) { return cache }
         guard let data = try? Data(contentsOf: source),
               let patched = patchWidths(data) else {
@@ -67,7 +67,7 @@ enum FontConverter {
 
     private static func cachedGeneratedPingFang(from sfui: URL) -> URL? {
         let base = sfui.deletingPathExtension().lastPathComponent
-        let cache = cacheDir.appendingPathComponent("\(base)-PingFangUI-conv6.ttc")
+        let cache = cacheDir.appendingPathComponent("\(base)-PingFangUI-conv7.ttc")
         if isFresh(cache, than: sfui) { return cache }
         guard let data = try? Data(contentsOf: sfui),
               let generated = makePingFangTTC(from: data) else {
@@ -352,6 +352,57 @@ enum FontConverter {
             touchedTables.append(hhea)
         }
         for (offset, patch) in patchedEntries { putU16(&data, offset, patch.value) }
+        // SFUI 残留原 SF 的可变字体表：wdth 轴 30–150，系统若按
+        // 压缩宽度实例化，字距会被缩放导致英文数字重叠（1.1.8 实机
+        // 仍重叠，共享条目已排除）。不删表、不改目录顺序，原地中和：
+        // fvar 里 wdth 的 min/max 收拢到 default、所有命名实例的
+        // wdth 坐标改成 default；avar 里 wdth 的映射输出全置 0
+        // （归一化坐标恒为 0，gvar/HVAR 不再产生字宽增量）。
+        if !isTTC, let face = faceList.first, let fvar = face.tables["fvar"] {
+            let axesOffset = u16(data, fvar.offset + 4)
+            let axisCount = u16(data, fvar.offset + 8)
+            let axisSize = u16(data, fvar.offset + 10)
+            let instanceCount = u16(data, fvar.offset + 12)
+            let instanceSize = u16(data, fvar.offset + 14)
+            if axisCount > 0, axisCount < 32, axisSize >= 20,
+               fvar.offset + axesOffset + axisCount * axisSize <= fvar.offset + fvar.length {
+                for axisIndex in 0..<axisCount {
+                    let axis = fvar.offset + axesOffset + axisIndex * axisSize
+                    guard tag(data, axis) == "wdth" else { continue }
+                    var def = u32(data, axis + 8)
+                    if def == 0 { def = 100 << 16; putU32(&data, axis + 8, UInt32(def)) }
+                    let oldMin = u32(data, axis + 4), oldMax = u32(data, axis + 12)
+                    putU32(&data, axis + 4, UInt32(def))
+                    putU32(&data, axis + 12, UInt32(def))
+                    // 命名实例坐标：subfamilyNameID(2)+flags(2)+坐标数组
+                    let instances = fvar.offset + axesOffset + axisCount * axisSize
+                    if instanceSize >= 4 + axisCount * 4,
+                       instances + instanceCount * instanceSize <= fvar.offset + fvar.length {
+                        for i in 0..<instanceCount {
+                            putU32(&data, instances + i * instanceSize + 4 + axisIndex * 4, UInt32(def))
+                        }
+                    }
+                    touchedTables.append(fvar)
+                    // avar：major/minor/reserved/axisCount，随后每轴
+                    // segmentCount + (from,to) F2DOT14 对。wdth 输出置 0。
+                    if let avar = face.tables["avar"], u16(data, avar.offset + 6) == axisCount {
+                        var cursor = avar.offset + 8
+                        for a in 0..<axisCount {
+                            guard cursor + 2 <= avar.offset + avar.length else { break }
+                            let segments = u16(data, cursor)
+                            if a == axisIndex {
+                                for s in 0..<segments {
+                                    putU16(&data, cursor + 2 + s * 4 + 2, 0)
+                                }
+                                touchedTables.append(avar)
+                            }
+                            cursor += 2 + segments * 4
+                        }
+                    }
+                    laramgr.shared.logmsg("[font-conv] wdth 轴中和 \(oldMin >> 16)–\(oldMax >> 16) -> \(def >> 16)，实例\(instanceCount)个")
+                }
+            }
+        }
         // SFUI 不删表：1.1.6 正规重建删可变表仍被 CoreText 拒，
         // 英文数字回退原字体。只改 hmtx 字宽，表结构原样保留
         // （1.1.4 英文有效就是这个状态）。trak 会叠加 tracking，
