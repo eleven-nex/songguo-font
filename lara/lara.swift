@@ -58,6 +58,9 @@ struct lara: App {
                     }
                     .tag(2)
             }
+            // 底栏给材质背景，内容滚到下面不再透出来压字（v1.4.1）
+            .toolbarBackground(.regularMaterial, for: .tabBar)
+            .toolbarBackground(.visible, for: .tabBar)
             .environmentObject(mgr)
             .overlay {
                 if mgr.showrespring {

@@ -954,13 +954,8 @@ struct repofontrow: View {
                 downloaded = true
                 return
             }
-            // 对应关系丢了时按同名云端包兜底认领，避免重复下载。
-            if let package = FontPackageStore.loadAll()
-                .first(where: { $0.name == font.name && $0.source == "cloud" }) {
-                installedPackage = package
-                downloaded = true
-                return
-            }
+            // 不按同名兜底认领旧包：云端包换新地址（新版字体包）时
+            // 必须重新下载，不能拿旧包冒充新版（v1.4.1 英文槽骨架修复）。
             installedPackage = nil
             downloaded = false
             return
