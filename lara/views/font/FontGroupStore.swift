@@ -894,7 +894,7 @@ final class FontGroupStore: ObservableObject {
                     at: fileURL(group: groups[groupIndex], file: file))
             }
             groups[groupIndex].files.removeAll {
-                stale.map(\\.id).contains($0.id)
+                stale.map(\.id).contains($0.id)
             }
             let fileID = UUID().uuidString
             let storedName = "\(fileID)-\(filename)"
