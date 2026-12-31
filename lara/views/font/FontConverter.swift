@@ -36,7 +36,7 @@ enum FontConverter {
     private static func cachedTrakZeroed(_ source: URL) -> URL? {
         let base = source.deletingPathExtension().lastPathComponent
         let ext = source.pathExtension.isEmpty ? "ttf" : source.pathExtension
-        let cache = cacheDir.appendingPathComponent("\(base)-SFUI-conv17.\(ext)")
+        let cache = cacheDir.appendingPathComponent("\(base)-SFUI-conv18.\(ext)")
         if isFresh(cache, than: source) { return cache }
         guard let data = try? Data(contentsOf: source) else { return nil }
         // 先重建 SFUI（标点墨迹左移+hmtx 展开，见 rebuildSFUI），
@@ -234,7 +234,7 @@ enum FontConverter {
 
     private static func cachedGeneratedPingFang(from sfui: URL) -> URL? {
         let base = sfui.deletingPathExtension().lastPathComponent
-        let cache = cacheDir.appendingPathComponent("\(base)-PingFangUI-conv17.ttc")
+        let cache = cacheDir.appendingPathComponent("\(base)-PingFangUI-conv18.ttc")
         if isFresh(cache, than: sfui) { return cache }
         guard let data = try? Data(contentsOf: sfui),
               let generated = makePingFangTTC(from: data) else {
@@ -693,7 +693,19 @@ enum FontConverter {
             let g = glyf.offset + start
             let xMin = i16(input, g + 2), xMax = i16(input, g + 6)
             guard xMax > xMin else { continue }
-            let dx = Int((Double(targetUPM) * 0.06).rounded()) - scaled(xMin, scale)
+            // 开括号（「『【（《〈“‘）墨迹靠右、闭合/句读靠左；
+            // pitch=墨迹宽+0.12em 时两侧各留 0.06em，公式对称，
+            // 写明分类防以后改 pitch 时把开括号黏到前字上。
+            let opening: Set<Int> = [0x3008, 0x300A, 0x300C, 0x300E, 0x3010,
+                                     0x3014, 0x3016, 0x3018, 0x301A,
+                                     0xFF08, 0xFF3B, 0xFF5B, 0x2018, 0x201C]
+            let inkW = scaled(xMax, scale) - scaled(xMin, scale)
+            let pitch = max(Int(Double(targetUPM) * 0.30),
+                            inkW + Int(Double(targetUPM) * 0.12))
+            let targetXMin = opening.contains(cp)
+                ? pitch - inkW - Int((Double(targetUPM) * 0.06).rounded())
+                : Int((Double(targetUPM) * 0.06).rounded())
+            let dx = targetXMin - scaled(xMin, scale)
             if dx != 0 { result[gid] = dx }
         }
         return result
@@ -940,6 +952,11 @@ enum FontConverter {
             putU32(&out, entry + 8, UInt32(offsets[i]))
             putU32(&out, entry + 12, UInt32(t.data.count))
             if t.tag == "head" { headOffset = offsets[i] }
+        }
+        // 等长填充（同类开源配方）：覆写目标 SFUI.ttf 是定长文件，
+        // 重建后变小可能被系统校验拒收，补零到与源文件等长。
+        if out.count < input.count {
+            out.append(Data(count: input.count - out.count))
         }
         let adjustment = 0xB1B0AFBA &- checksum(out, 0, out.count)
         putU32(&out, headOffset + 8, adjustment)
