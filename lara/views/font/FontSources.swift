@@ -226,6 +226,7 @@ struct AuthorFontsView: View {
                 }
             }
         }
+        .contentMargins(.bottom, 96, for: .scrollContent)
         .navigationTitle(entry.name)
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }

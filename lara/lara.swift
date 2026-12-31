@@ -38,25 +38,27 @@ struct lara: App {
         WindowGroup {
             TabView(selection: $selectedtab) {
                 InitView()
+                    .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 96) }
                     .tabItem {
                         Label("初始化", systemImage: "bolt.fill")
                     }
                     .tag(0)
 
                 FontLibraryView(mgr: mgr)
+                    .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 96) }
                     .tabItem {
                         Label("字体库", systemImage: "character.book.closed.fill")
                     }
                     .tag(1)
 
                 AboutView()
+                    .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 96) }
                     .tabItem {
                         Label("关于", systemImage: "info.circle.fill")
                     }
                     .tag(2)
             }
             .environmentObject(mgr)
-            .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 104) }
             .overlay {
                 if mgr.showrespring {
                     respringview()

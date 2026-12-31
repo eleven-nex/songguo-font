@@ -36,7 +36,7 @@ enum FontConverter {
     private static func cachedTrakZeroed(_ source: URL) -> URL? {
         let base = source.deletingPathExtension().lastPathComponent
         let ext = source.pathExtension.isEmpty ? "ttf" : source.pathExtension
-        let cache = cacheDir.appendingPathComponent("\(base)-SFUI-conv15.\(ext)")
+        let cache = cacheDir.appendingPathComponent("\(base)-SFUI-conv16.\(ext)")
         if isFresh(cache, than: source) { return cache }
         guard let data = try? Data(contentsOf: source),
               let patched = patchSFUI(data) else { return nil }
@@ -116,6 +116,19 @@ enum FontConverter {
                 let w = i16(data, g + 6) - i16(data, g + 2)
                 return w > 0 ? w : nil
             }
+            func bboxXMax(_ gid: Int) -> Int? {
+                guard gid >= 0, gid < numGlyphs else { return nil }
+                let start: Int, end: Int
+                if locaFormat == 0 {
+                    start = u16(data, loca.offset + gid * 2) * 2
+                    end = u16(data, loca.offset + (gid + 1) * 2) * 2
+                } else {
+                    start = u32(data, loca.offset + gid * 4)
+                    end = u32(data, loca.offset + (gid + 1) * 4)
+                }
+                guard end > start, start + 10 <= glyf.length else { return nil }
+                return i16(data, glyf.offset + start + 6)
+            }
             var entryValue: [Int: Int] = [:]
             for (cp, gid) in cmap where (0x20...0x24F).contains(cp) {
                 let old = u16(data, hmtx.offset + min(gid, nH - 1) * 4)
@@ -135,8 +148,29 @@ enum FontConverter {
                 }
             }
             for (off, v) in entryValue { putU16(&data, off, v) }
-            if !entryValue.isEmpty { touched.append(hmtx) }
-            laramgr.shared.logmsg("[font-conv] SFUI 英文放宽条目 \(entryValue.count)")
+            // CJK 标点在 SFUI 槽也收紧占位：系统排标点可能走 SFUI 槽，
+            // 只改苹方槽标点 pitch 不变、后面空一大截（1.2.7 实测）。
+            // 目标 pitch = 墨迹右缘 + 0.08em，下限 0.45em 上限原宽，
+            // 不减半（SFUI 槽不放大）。与汉字共用 hmtx 条目的跳过防串位。
+            var hanEntries = Set<Int>()
+            for (cp, gid) in cmap where glyphClass(cp) == .han || glyphClass(cp) == .kana {
+                hanEntries.insert(hmtx.offset + min(gid, nH - 1) * 4)
+            }
+            var punctCount = 0
+            for (cp, gid) in cmap where glyphClass(cp) == .punct && gid < nH {
+                let off = hmtx.offset + gid * 4
+                guard !hanEntries.contains(off) else { continue }
+                let old = u16(data, off)
+                guard old > 0, let xMax = bboxXMax(gid) else { continue }
+                let target = min(old, max(Int(Double(upm) * 0.45),
+                                          xMax + Int(Double(upm) * 0.08)))
+                if target < old {
+                    putU16(&data, off, target)
+                    punctCount += 1
+                }
+            }
+            if !entryValue.isEmpty || punctCount > 0 { touched.append(hmtx) }
+            laramgr.shared.logmsg("[font-conv] SFUI 英文放宽条目 \(entryValue.count) 标点收紧 \(punctCount)")
         }
         var done = Set<Int>()
         for t in touched where !done.contains(t.entry) {
@@ -195,7 +229,7 @@ enum FontConverter {
 
     private static func cachedGeneratedPingFang(from sfui: URL) -> URL? {
         let base = sfui.deletingPathExtension().lastPathComponent
-        let cache = cacheDir.appendingPathComponent("\(base)-PingFangUI-conv15.ttc")
+        let cache = cacheDir.appendingPathComponent("\(base)-PingFangUI-conv16.ttc")
         if isFresh(cache, than: sfui) { return cache }
         guard let data = try? Data(contentsOf: sfui),
               let generated = makePingFangTTC(from: data) else {
@@ -670,6 +704,7 @@ enum FontConverter {
             appendI16(&out, numContours)
             for o in [2, 4, 6, 8] { appendI16(&out, scaled(i16(input, g + o), scale)) }
             if numContours > 0 {
+                guard 10 + numContours * 2 + 2 <= end - start else { continue }
                 var p = g + 10
                 var endPts: [Int] = []
                 for _ in 0..<numContours { endPts.append(u16(input, p)); p += 2 }
@@ -685,6 +720,14 @@ enum FontConverter {
                     }
                 }
                 guard flags.count >= pointCount else { continue }
+                // 坐标字节数先算清，畸形字形直接跳过不闪退
+                var need = 0
+                for i in 0..<pointCount {
+                    let f = flags[i]
+                    if f & 0x02 != 0 { need += 1 } else if f & 0x10 == 0 { need += 2 }
+                    if f & 0x04 != 0 { need += 1 } else if f & 0x20 == 0 { need += 2 }
+                }
+                guard p + need <= glyf.offset + end else { continue }
                 var xs: [Int] = []; var x = 0
                 for i in 0..<pointCount {
                     let f = flags[i]
@@ -717,7 +760,10 @@ enum FontConverter {
             } else if numContours < 0 {
                 var p = g + 10
                 var more = true
-                while more, p + 4 <= glyf.offset + end {
+                var compGuard = 0
+                while more, p + 6 <= glyf.offset + end {
+                    compGuard += 1
+                    guard compGuard <= 64 else { break }
                     var compFlags = u16(input, p)
                     let compGid = u16(input, p + 2); p += 4
                     compFlags &= ~0x0100 // 丢指令标记
@@ -793,7 +839,11 @@ enum FontConverter {
         var shared: [(tag: String, data: Data)] = []
         for t in sharedTags {
             if let table = src.tables[t], table.offset + table.length <= input.count {
-                shared.append((t, input[table.offset..<(table.offset + table.length)]))
+                // 必须 Data(...) 拷贝重基下标：Data 切片保留原文件下标，
+                // 后面 UPM 规范化按 0 起下标改 hmtx/hhea/post 会越界闪退
+                // （1.2.7 云端字体转换闪退根因，UPM≠2048 的 30 款全中招，
+                // 本地马善政 UPM=2048 不走规范化所以没事）。
+                shared.append((t, Data(input[table.offset..<(table.offset + table.length)])))
             }
         }
         guard shared.count >= 6 else { return nil }

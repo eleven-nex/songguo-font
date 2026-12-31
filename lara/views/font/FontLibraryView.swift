@@ -334,6 +334,7 @@ struct FontLibraryView: View {
                     }
                 }
             }
+            .contentMargins(.bottom, 96, for: .scrollContent)
             .navigationTitle("字体库")
             .refreshable {
                 await indexStore.refresh()
