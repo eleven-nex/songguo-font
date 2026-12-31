@@ -424,10 +424,25 @@ class Logger: ObservableObject {
             try? logfilehandle?.seekToEnd()
         }
         try? logfilehandle?.write(contentsOf: data)
+        if text.contains("[font-") { try? logfilehandle?.synchronize() }
     }
 
     /// 持久化日志文件地址（查看/复制/分享都读它，不读内存）。
     var persistedLogURL: URL? { logfileurl }
+
+    /// 最近一段日志：从最后一次启动（lara started）到末尾，至少
+    /// 最近 800 行，保证含应用过程 font-group/font-skeleton 行。
+    func recentLogText() -> (text: String, lines: Int) {
+        let all = persistedLogText()
+        let lines = all.components(separatedBy: "\n")
+        var start = max(0, lines.count - 800)
+        if let lastStart = lines.lastIndex(where: { $0.hasPrefix("lara started:") }),
+           lastStart < start {
+            start = lastStart
+        }
+        let slice = Array(lines[start...])
+        return (slice.joined(separator: "\n"), slice.count)
+    }
 
     /// 读持久化日志尾部（注销桌面后仍在）。最多读最后 2MB。
     func persistedLogText() -> String {

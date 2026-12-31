@@ -383,10 +383,10 @@ final class laramgr: ObservableObject {
     }
 
     func logmsg(_ message: String) {
-        DispatchQueue.main.async {
-            self.appendLog(message)
-            globallogger.log(message)
-        }
+        // 同步落盘：应用后立刻注销桌面时，异步队列里的日志会被杀掉，
+        // 用户复制到的只有启动开头几行（v1.5.6 实测）。
+        globallogger.log(message)
+        DispatchQueue.main.async { self.appendLog(message) }
     }
     
     func kread64(address: UInt64) -> UInt64 {

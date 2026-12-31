@@ -1128,33 +1128,31 @@ final class FontGroupStore: ObservableObject {
         let untouched = FontFileCategory.menuCategories.filter {
             !appliedCategories.contains($0)
         }
-        let appliedText = appliedCategories
-            .filter { FontFileCategory.menuCategories.contains($0) }
-            .map(\.title).joined(separator: "、")
-        let message: String
-        let prompt: Bool
-        if category == nil, !untouched.isEmpty || !skipped.isEmpty {
-            let untouchedText = untouched.map(\.title).joined(separator: "、")
-            var parts = ["已应用：\(appliedText.isEmpty ? "无" : appliedText)。"]
-            if !untouchedText.isEmpty {
-                parts.append("没动：\(untouchedText)。")
+        // 每类结果直接写进弹窗，不依赖用户翻日志（v1.5.6 实测日志难复制）。
+        var parts: [String] = []
+        for menuCategory in FontFileCategory.menuCategories {
+            if appliedCategories.contains(menuCategory) {
+                parts.append("✓ \(menuCategory.title)：已应用")
+            } else if let reason = skipped.first(where: {
+                $0.hasPrefix(menuCategory.title)
+            }) {
+                parts.append("✗ \(reason)")
+            } else {
+                parts.append("— \(menuCategory.title)：没动")
             }
-            if !skipped.isEmpty {
-                parts.append(skipped.joined(separator: "\n"))
-            }
-            if let keyboardCacheWarning {
-                parts.append("\(keyboardCacheWarning) 键盘可能暂时还是旧样子。")
-            }
-            parts.append("点“注销”后生效。")
-            message = parts.joined(separator: "\n")
-            prompt = true
-        } else if let keyboardCacheWarning {
-            message = "已应用\(appliedText)，但\(keyboardCacheWarning) 键盘可能暂时还是旧样子。点“注销”后生效。"
-            prompt = true
-        } else {
-            message = "已应用\(appliedText)，正在注销桌面生效。"
-            prompt = false
         }
+        let otherReasons = skipped.filter { reason in
+            !FontFileCategory.menuCategories.contains {
+                reason.hasPrefix($0.title)
+            }
+        }
+        parts.append(contentsOf: otherReasons)
+        if let keyboardCacheWarning {
+            parts.append("\(keyboardCacheWarning) 键盘可能暂时还是旧样子。")
+        }
+        parts.append("点“注销”后生效。")
+        let message = parts.joined(separator: "\n")
+        let prompt = true
         laramgr.shared.logmsg(
             "[font-group] apply ok group=\(group.name) applied=\(appliedCategories.map(\.rawValue).joined(separator: ",")) untouched=\(untouched.map(\.rawValue).joined(separator: ","))")
         return FontApplyOutcome(
