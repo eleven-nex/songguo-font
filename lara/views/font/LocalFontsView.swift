@@ -293,7 +293,7 @@ struct LocalFontsView: View {
 
     @ViewBuilder
     private func groupRow(_ group: FontGroup) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Button {
                 detailGroupID = group.id
             } label: {
@@ -311,6 +311,7 @@ struct LocalFontsView: View {
                         .font(.footnote)
                         .foregroundColor(.primary.opacity(0.72))
                         .lineLimit(1)
+                        .minimumScaleFactor(0.82)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
@@ -321,11 +322,15 @@ struct LocalFontsView: View {
                 previewGroupID = group.id
             } label: {
                 Text("a")
-                    .font(.headline)
-                    .frame(width: 32, height: 32)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.blue)
+                    .frame(width: 36, height: 36)
+                    .background(Color.secondary.opacity(0.12))
+                    .clipShape(Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(.plain)
             .accessibilityLabel("预览")
 
             Menu {
@@ -352,10 +357,15 @@ struct LocalFontsView: View {
                 }
             } label: {
                 Image(systemName: "ellipsis")
-                    .frame(width: 32, height: 32)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.blue)
+                    .frame(width: 36, height: 36)
+                    .background(Color.secondary.opacity(0.12))
+                    .clipShape(Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(.plain)
 
             Menu {
                 Button {
@@ -373,14 +383,23 @@ struct LocalFontsView: View {
                     }
                 }
             } label: {
-                if applying {
-                    ProgressView().scaleEffect(0.8)
-                } else {
-                    Text("应用")
+                Group {
+                    if applying {
+                        ProgressView().scaleEffect(0.8)
+                    } else {
+                        Text("应用")
+                            .font(.subheadline.weight(.semibold))
+                    }
                 }
+                .foregroundColor(.white)
+                .padding(.horizontal, 14)
+                .frame(height: 36)
+                .background(Color.blue)
+                .clipShape(Capsule())
+                .frame(height: 44)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
+            .buttonStyle(.plain)
             .disabled(applying || group.visibleFiles.isEmpty)
         }
         .padding(.vertical, 2)
