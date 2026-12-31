@@ -42,8 +42,8 @@ enum FontConverter {
         // 先重建 SFUI（标点墨迹左移+hmtx 展开，见 rebuildSFUI），
         // 重建失败或超原文件大小时回退原地 patch。
         let rebuilt = rebuildSFUI(data)
-        let base = (rebuilt != nil && rebuilt!.count <= data.count) ? rebuilt! : data
-        guard let patched = patchSFUI(base) ?? (base == data ? nil : base) else { return nil }
+        let baseData = (rebuilt != nil && rebuilt!.count <= data.count) ? rebuilt! : data
+        guard let patched = patchSFUI(baseData) ?? (baseData == data ? nil : baseData) else { return nil }
         do {
             try patched.write(to: cache, options: .atomic)
             laramgr.shared.logmsg("[font-conv] SFUI 已修正(trak清零+wdth中和+英文放宽) \(source.lastPathComponent) -> \(cache.lastPathComponent)")
