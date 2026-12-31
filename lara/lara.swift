@@ -56,7 +56,7 @@ struct lara: App {
                     .tag(2)
             }
             .environmentObject(mgr)
-            .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 64) }
+            .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 104) }
             .overlay {
                 if mgr.showrespring {
                     respringview()

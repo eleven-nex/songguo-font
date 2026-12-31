@@ -36,7 +36,7 @@ enum FontConverter {
     private static func cachedTrakZeroed(_ source: URL) -> URL? {
         let base = source.deletingPathExtension().lastPathComponent
         let ext = source.pathExtension.isEmpty ? "ttf" : source.pathExtension
-        let cache = cacheDir.appendingPathComponent("\(base)-SFUI-conv14.\(ext)")
+        let cache = cacheDir.appendingPathComponent("\(base)-SFUI-conv15.\(ext)")
         if isFresh(cache, than: source) { return cache }
         guard let data = try? Data(contentsOf: source),
               let patched = patchSFUI(data) else { return nil }
@@ -195,7 +195,7 @@ enum FontConverter {
 
     private static func cachedGeneratedPingFang(from sfui: URL) -> URL? {
         let base = sfui.deletingPathExtension().lastPathComponent
-        let cache = cacheDir.appendingPathComponent("\(base)-PingFangUI-conv14.ttc")
+        let cache = cacheDir.appendingPathComponent("\(base)-PingFangUI-conv15.ttc")
         if isFresh(cache, than: sfui) { return cache }
         guard let data = try? Data(contentsOf: sfui),
               let generated = makePingFangTTC(from: data) else {
@@ -524,19 +524,23 @@ enum FontConverter {
                         _ = g
                         let lsb = gid < nH ? i16(data, hmtx.offset + gid * 4 + 2) : 0
                         let xMax = max(w, lsb + w)
-                        new = min(old, max(Int(Double(upm) * 0.45),
-                                           xMax + Int(Double(upm) * 0.08)))
+                        // 系统对苹方槽 advance 统一放大约 2 倍（汉字减半
+                        // 实测成立，标点大空实测同样成立），标点也要
+                        // 先算目标 pitch 再减半写 advance。
+                        let pitch = min(old, max(Int(Double(upm) * 0.45),
+                                                 xMax + Int(Double(upm) * 0.08)))
+                        new = max(1, Int((Double(pitch) * 0.5).rounded()))
                     } else {
-                        new = old
+                        new = max(1, Int((Double(old) * 0.5).rounded()))
                     }
                 } else if latinGlyphs.contains(gid), gid < nH,
                           let w = glyphBBoxWidth(gid) {
                     // 英文/数字：字形占宽超过 0.86 的放宽到 0.86，
                     // 上限原字宽 1.35 倍，避免贴在一起；原本够宽的不动。
                     let desired = Double(w) / 0.80
-                    if desired > Double(old) {
-                        new = max(1, Int(min(desired, Double(old) * 1.5).rounded()))
-                    }
+                    let pitch = desired > Double(old)
+                        ? min(desired, Double(old) * 1.5) : Double(old)
+                    new = max(1, Int((pitch * 0.5).rounded()))
                 }
                 if let new, new != old || priority >= 2 {
                     let entryOffset = hmtx.offset + min(gid, nH - 1) * 4
@@ -609,6 +613,172 @@ enum FontConverter {
         return table
     }
 
+
+    // MARK: - UPM 规范化到 2048
+    // 旧版云端现成苹方包 UPM 一律 2048 且中文正常；1.2.6 改本地
+    // 从主字体生成后，包图小白体（UPM 256）中文整串重叠、字形
+    // 横向压扁，马善政（UPM 2048）正常。苹方槽按 2048 规范化
+    // 生成：缩放 glyf 坐标/hmtx/hhea/head/OS2/post，丢 hinting。
+    private static func scaled(_ v: Int, _ scale: Double) -> Int {
+        Int((Double(v) * scale).rounded())
+    }
+    private static func scaleFields(_ data: Data, _ scale: Double,
+                                    i16Fields: [Int], u16Fields: [Int] = []) -> Data {
+        var d = data
+        for o in i16Fields where o + 2 <= d.count {
+            putU16(&d, o, scaled(i16(d, o), scale) & 0xFFFF)
+        }
+        for o in u16Fields where o + 2 <= d.count {
+            putU16(&d, o, min(0xFFFF, scaled(u16(d, o), scale)))
+        }
+        return d
+    }
+    /// 重建 glyf+loca（长格式）：简单字形坐标缩放重编码（坐标一律
+    /// int16 delta，丢 hinting 指令），复合字形缩放组件偏移。
+    private static func scaledGlyfLoca(_ input: Data, _ src: Face,
+                                       _ scale: Double) -> (glyf: Data, loca: Data)? {
+        guard let glyf = src.tables["glyf"], let loca = src.tables["loca"],
+              let maxp = src.tables["maxp"], let head = src.tables["head"]
+        else { return nil }
+        let numGlyphs = u16(input, maxp.offset + 4)
+        let locaFormat = i16(input, head.offset + 50)
+        func glyphRange(_ gid: Int) -> (Int, Int) {
+            if locaFormat == 0 {
+                return (u16(input, loca.offset + gid * 2) * 2,
+                        u16(input, loca.offset + (gid + 1) * 2) * 2)
+            }
+            return (u32(input, loca.offset + gid * 4),
+                    u32(input, loca.offset + (gid + 1) * 4))
+        }
+        var newGlyf = Data()
+        var newLoca = Data()
+        func appendU32(_ d: inout Data, _ v: Int) {
+            d.append(UInt8((v >> 24) & 0xFF)); d.append(UInt8((v >> 16) & 0xFF))
+            d.append(UInt8((v >> 8) & 0xFF)); d.append(UInt8(v & 0xFF))
+        }
+        func appendI16(_ d: inout Data, _ v: Int) {
+            let c = max(-32768, min(32767, v))
+            d.append(UInt8((c >> 8) & 0xFF)); d.append(UInt8(c & 0xFF))
+        }
+        for gid in 0..<numGlyphs {
+            appendU32(&newLoca, newGlyf.count)
+            let (start, end) = glyphRange(gid)
+            guard end > start, start + 10 <= glyf.length else { continue }
+            let g = glyf.offset + start
+            let numContours = i16(input, g)
+            var out = Data()
+            appendI16(&out, numContours)
+            for o in [2, 4, 6, 8] { appendI16(&out, scaled(i16(input, g + o), scale)) }
+            if numContours > 0 {
+                var p = g + 10
+                var endPts: [Int] = []
+                for _ in 0..<numContours { endPts.append(u16(input, p)); p += 2 }
+                let instrLen = u16(input, p); p += 2 + instrLen
+                let pointCount = (endPts.last ?? -1) + 1
+                var flags: [Int] = []
+                while flags.count < pointCount, p < glyf.offset + end {
+                    let f = Int(input[p]); p += 1
+                    flags.append(f)
+                    if f & 0x08 != 0, p < glyf.offset + end {
+                        let rep = Int(input[p]); p += 1
+                        for _ in 0..<rep { flags.append(f) }
+                    }
+                }
+                guard flags.count >= pointCount else { continue }
+                var xs: [Int] = []; var x = 0
+                for i in 0..<pointCount {
+                    let f = flags[i]
+                    if f & 0x02 != 0 {
+                        let dx = Int(input[p]); p += 1
+                        x += f & 0x10 != 0 ? dx : -dx
+                    } else if f & 0x10 == 0 {
+                        x += i16(input, p); p += 2
+                    }
+                    xs.append(x)
+                }
+                var ys: [Int] = []; var y = 0
+                for i in 0..<pointCount {
+                    let f = flags[i]
+                    if f & 0x04 != 0 {
+                        let dy = Int(input[p]); p += 1
+                        y += f & 0x20 != 0 ? dy : -dy
+                    } else if f & 0x20 == 0 {
+                        y += i16(input, p); p += 2
+                    }
+                    ys.append(y)
+                }
+                for e in endPts { appendI16(&out, e) }
+                appendI16(&out, 0) // 无 hinting 指令
+                for i in 0..<pointCount { out.append(UInt8(flags[i] & 0x01)) }
+                var px = 0
+                for v in xs { let sv = scaled(v, scale); appendI16(&out, sv - px); px = sv }
+                var py = 0
+                for v in ys { let sv = scaled(v, scale); appendI16(&out, sv - py); py = sv }
+            } else if numContours < 0 {
+                var p = g + 10
+                var more = true
+                while more, p + 4 <= glyf.offset + end {
+                    var compFlags = u16(input, p)
+                    let compGid = u16(input, p + 2); p += 4
+                    compFlags &= ~0x0100 // 丢指令标记
+                    // 字节偏移缩放后可能超 int8，预检改 word 参数
+                    if compFlags & 0x0001 == 0, compFlags & 0x0002 != 0 {
+                        let b1 = Int(input[p]), b2 = Int(input[p + 1])
+                        let s1 = scaled(b1 >= 128 ? b1 - 256 : b1, scale)
+                        let s2 = scaled(b2 >= 128 ? b2 - 256 : b2, scale)
+                        if s1 < -128 || s1 > 127 || s2 < -128 || s2 > 127 {
+                            compFlags |= 0x0001
+                            // 标记已转 word，下面按字节读、按 word 写
+                            appendI16(&out, compFlags)
+                            appendI16(&out, compGid)
+                            appendI16(&out, s1); appendI16(&out, s2)
+                            p += 2
+                            let extra = compFlags & 0x0008 != 0 ? 2
+                                : compFlags & 0x0040 != 0 ? 4
+                                : compFlags & 0x0080 != 0 ? 8 : 0
+                            for _ in 0..<extra { out.append(input[p]); p += 1 }
+                            more = compFlags & 0x0020 != 0
+                            continue
+                        }
+                    }
+                    appendI16(&out, compFlags)
+                    appendI16(&out, compGid)
+                    if compFlags & 0x0001 != 0 {
+                        let a1 = i16(input, p), a2 = i16(input, p + 2); p += 4
+                        if compFlags & 0x0002 != 0 {
+                            appendI16(&out, scaled(a1, scale))
+                            appendI16(&out, scaled(a2, scale))
+                        } else {
+                            appendI16(&out, a1); appendI16(&out, a2)
+                        }
+                    } else {
+                        let a1 = Int(input[p]), a2 = Int(input[p + 1]); p += 2
+                        if compFlags & 0x0002 != 0 {
+                            let s1 = scaled(a1 >= 128 ? a1 - 256 : a1, scale)
+                            let s2 = scaled(a2 >= 128 ? a2 - 256 : a2, scale)
+                            if s1 >= -128, s1 <= 127, s2 >= -128, s2 <= 127 {
+                                out.append(UInt8(s1 & 0xFF)); out.append(UInt8(s2 & 0xFF))
+                            } else {
+                                out.append(UInt8(s1 & 0xFF)); out.append(UInt8(s2 & 0xFF))
+                            }
+                        } else {
+                            out.append(UInt8(a1)); out.append(UInt8(a2))
+                        }
+                    }
+                    let extra = compFlags & 0x0008 != 0 ? 2
+                        : compFlags & 0x0040 != 0 ? 4
+                        : compFlags & 0x0080 != 0 ? 8 : 0
+                    for _ in 0..<extra { out.append(input[p]); p += 1 }
+                    more = compFlags & 0x0020 != 0
+                }
+            }
+            newGlyf.append(out)
+            while newGlyf.count % 4 != 0 { newGlyf.append(0) }
+        }
+        appendU32(&newLoca, newGlyf.count)
+        return (newGlyf, newLoca)
+    }
+
     static func makePingFangTTC(from input: Data) -> Data? {
         guard tag(input, 0) != "ttcf", tag(input, 0) != "OTTO",
               let faceList = faces(input), let src = faceList.first,
@@ -617,8 +787,9 @@ enum FontConverter {
               let srcHead = src.tables["head"], let srcOS2 = src.tables["OS/2"]
         else { return nil }
 
-        let sharedTags = ["cmap", "glyf", "loca", "hmtx", "hhea", "maxp", "post",
-                          "prep", "fpgm", "cvt ", "gasp", "vhea", "vmtx"]
+        // prep/fpgm/cvt/gasp/vhea/vmtx 不带：UPM 规范化后 hinting
+        // 指令与原 UPM 绑定，带过去会错位；旧版现成苹方包也没有。
+        let sharedTags = ["cmap", "glyf", "loca", "hmtx", "hhea", "maxp", "post"]
         var shared: [(tag: String, data: Data)] = []
         for t in sharedTags {
             if let table = src.tables[t], table.offset + table.length <= input.count {
@@ -626,8 +797,51 @@ enum FontConverter {
             }
         }
         guard shared.count >= 6 else { return nil }
-        let headData = input[srcHead.offset..<(srcHead.offset + srcHead.length)]
-        let os2Data = input[srcOS2.offset..<(srcOS2.offset + srcOS2.length)]
+        var headData = Data(input[srcHead.offset..<(srcHead.offset + srcHead.length)])
+        var os2Data = Data(input[srcOS2.offset..<(srcOS2.offset + srcOS2.length)])
+        // UPM 规范化到 2048（见 scaledGlyfLoca 注释）
+        let srcUPM = max(1, u16(input, srcHead.offset + 18))
+        if srcUPM != 2048 {
+            let scale = 2048.0 / Double(srcUPM)
+            guard let rebuilt = scaledGlyfLoca(input, src, scale) else {
+                laramgr.shared.logmsg("[font-conv] UPM 规范化失败 UPM=\(srcUPM)")
+                return nil
+            }
+            for i in shared.indices {
+                switch shared[i].tag {
+                case "glyf": shared[i].data = rebuilt.glyf
+                case "loca": shared[i].data = rebuilt.loca
+                case "hmtx":
+                    var d = shared[i].data
+                    let nH = src.tables["hhea"].map { max(1, u16(input, $0.offset + 34)) } ?? 0
+                    let numGlyphs = src.tables["maxp"].map { u16(input, $0.offset + 4) } ?? 0
+                    for gid in 0..<min(nH, numGlyphs) {
+                        putU16(&d, gid * 4, min(0xFFFF, scaled(u16(d, gid * 4), scale)))
+                        putU16(&d, gid * 4 + 2, scaled(i16(d, gid * 4 + 2), scale) & 0xFFFF)
+                    }
+                    for gid in nH..<max(nH, numGlyphs) {
+                        let o = nH * 4 + (gid - nH) * 2
+                        if o + 2 <= d.count {
+                            putU16(&d, o, scaled(i16(d, o), scale) & 0xFFFF)
+                        }
+                    }
+                    shared[i].data = d
+                case "hhea":
+                    shared[i].data = scaleFields(shared[i].data, scale,
+                        i16Fields: [4, 6, 8, 12, 14, 16, 22], u16Fields: [10])
+                case "post":
+                    shared[i].data = scaleFields(shared[i].data, scale, i16Fields: [8, 10])
+                default: break
+                }
+            }
+            headData = scaleFields(headData, scale, i16Fields: [36, 38, 40, 42])
+            putU16(&headData, 18, 2048)
+            putU16(&headData, 50, 1) // loca 长格式
+            os2Data = scaleFields(os2Data, scale,
+                i16Fields: [2, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 68, 70, 72, 86, 88],
+                u16Fields: [74, 76])
+            laramgr.shared.logmsg("[font-conv] 苹方槽 UPM \(srcUPM) 规范化到 2048")
+        }
 
         struct FaceSpec { let family: String; let zh: String; let psPrefix: String }
         var specs: [FaceSpec] = []
