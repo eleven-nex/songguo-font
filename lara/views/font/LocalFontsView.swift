@@ -68,7 +68,7 @@ struct LocalFontsView: View {
                         groupRow(group)
                     }
                 } footer: {
-                    Text("点字体组看详情；点 a 大预览；点应用可整组应用或只应用某一类。")
+                    Text("点字体组看详情勾选应用；点 a 大预览；点应用可整组应用或只应用某一类。")
                 }
             }
 
@@ -379,7 +379,7 @@ struct LocalFontsView: View {
                     Button {
                         apply(group: group, category: category)
                     } label: {
-                        Label("应用\(category.title)", systemImage: "textformat")
+                        Text("应用\(category.title)")
                     }
                 }
             } label: {
@@ -691,13 +691,11 @@ struct FontGroupDetailView: View {
     @ObservedObject private var store = FontGroupStore.shared
     @Environment(\.dismiss) private var dismiss
     @State private var wholeScale: Double = 100
-    @State private var fileScales: [String: Double] = [:]
+    @State private var applying = false
     @State private var switchRequest: SwitchRequest?
     @State private var deletingFile: FontGroupFile?
     @State private var outcome: FontApplyOutcome?
     @State private var showNotInitialized = false
-    @State private var categoryPicker: FontFileCategory?
-    @State private var pendingWholeApply = false
 
     private struct SwitchRequest: Identifiable {
         let id = UUID()
@@ -706,6 +704,13 @@ struct FontGroupDetailView: View {
     }
 
     private var group: FontGroup? { store.group(id: groupID) }
+
+    private var hasSelectedFiles: Bool {
+        guard let group else { return false }
+        return group.visibleFiles.contains {
+            $0.selected && $0.category != .other
+        }
+    }
 
     var body: some View {
         NavigationStack { detailBodyStage4 }
@@ -730,22 +735,14 @@ struct FontGroupDetailView: View {
 
                         Section {
                             HStack {
-                                Text("整包大小")
+                                Text("统一大小")
                                 Spacer()
                                 Text("\(Int(wholeScale.rounded()))%")
                                     .monospacedDigit()
                                     .foregroundColor(.primary.opacity(0.72))
                             }
                             Slider(
-                                value: Binding(
-                                    get: { wholeScale },
-                                    set: { value in
-                                        wholeScale = value
-                                        for file in group.visibleFiles {
-                                            fileScales[file.id] = value
-                                        }
-                                    }
-                                ),
+                                value: $wholeScale,
                                 in: 80...120,
                                 step: 1,
                                 onEditingChanged: { editing in
@@ -770,7 +767,7 @@ struct FontGroupDetailView: View {
                         } header: {
                             Text("字体大小")
                         } footer: {
-                            Text("拖整包大小会同步全部文件；之后可单独微调。实时预览，松手保存，重新应用并注销后生效。")
+                            Text("整组统一一个大小，同步全部文件。勾选哪几个，点右上角应用就只应用哪几个。实时预览，松手保存，重新应用并注销后生效。")
                         }
 
                         Section("字体文件") {
@@ -783,33 +780,6 @@ struct FontGroupDetailView: View {
                             }
                         }
 
-                        Section {
-                            Menu {
-                                Button {
-                                    apply(group: group, category: nil)
-                                } label: {
-                                    Label("应用字体组", systemImage: "checkmark.circle")
-                                }
-                                ForEach(FontFileCategory.menuCategories.filter {
-                                    !group.files(in: $0).isEmpty
-                                }) { category in
-                                    Button {
-                                        apply(group: group, category: category)
-                                    } label: {
-                                        Label("应用\(category.title)",
-                                              systemImage: "textformat")
-                                    }
-                                }
-                            } label: {
-                                HStack {
-                                    Spacer()
-                                    Text("应用")
-                                        .font(.headline)
-                                    Spacer()
-                                }
-                            }
-                            .disabled(group.visibleFiles.isEmpty)
-                        }
                     }
                 } else {
                     Text("字体组不见了。")
@@ -825,8 +795,20 @@ struct FontGroupDetailView: View {
             .navigationTitle(group?.name ?? "字体详情")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
+                ToolbarItem(placement: .cancellationAction) {
                     Button("完成") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        if let group { applySelected(group: group) }
+                    } label: {
+                        if applying {
+                            ProgressView().scaleEffect(0.8)
+                        } else {
+                            Text("应用").fontWeight(.semibold)
+                        }
+                    }
+                    .disabled(applying || !hasSelectedFiles)
                 }
             }
             .onAppear { syncScales() }
@@ -877,38 +859,6 @@ struct FontGroupDetailView: View {
                 Text(deletingFile.map {
                     "只删除组里的 \($0.filename)，不会恢复系统原字体。"
                 } ?? "")
-            }
-            .confirmationDialog(
-                categoryPicker.map { "选择\($0.title)字体" } ?? "选择字体",
-                isPresented: Binding(
-                    get: { categoryPicker != nil },
-                    set: { if !$0 { categoryPicker = nil } }
-                ),
-                titleVisibility: .visible
-            ) {
-                if let category = categoryPicker, let group {
-                    ForEach(group.files(in: category)) { file in
-                        Button(file.sourceName.map {
-                            "\(file.filename)（\($0)）"
-                        } ?? file.filename) {
-                            store.setSelected(groupID: group.id,
-                                              fileID: file.id,
-                                              selected: true)
-                            categoryPicker = nil
-                            if pendingWholeApply {
-                                pendingWholeApply = false
-                                if let refreshed = store.group(id: group.id) {
-                                    apply(group: refreshed, category: nil)
-                                }
-                            } else {
-                                apply(group: group, category: category)
-                            }
-                        }
-                    }
-                }
-                Button("取消", role: .cancel) { categoryPicker = nil }
-            } message: {
-                Text("系统只有一个对应位置，只能选一个应用。")
             }
         )
     }
@@ -994,35 +944,6 @@ struct FontGroupDetailView: View {
                 .controlSize(.small)
             }
 
-            if file.category != .other {
-                HStack(spacing: 10) {
-                    Text("大小")
-                        .font(.footnote)
-                        .foregroundColor(.primary.opacity(0.72))
-                    Slider(
-                        value: Binding(
-                            get: { fileScales[file.id] ?? Double(file.scalePercent) },
-                            set: { fileScales[file.id] = $0 }
-                        ),
-                        in: 80...120,
-                        step: 1,
-                        onEditingChanged: { editing in
-                            if !editing {
-                                let percent = Int(
-                                    (fileScales[file.id]
-                                     ?? Double(file.scalePercent)).rounded())
-                                store.setScale(groupID: group.id,
-                                               fileID: file.id,
-                                               percent: percent)
-                            }
-                        }
-                    )
-                    Text("\(Int((fileScales[file.id] ?? Double(file.scalePercent)).rounded()))%")
-                        .font(.footnote)
-                        .monospacedDigit()
-                        .frame(width: 42, alignment: .trailing)
-                }
-            }
         }
         .padding(.vertical, 3)
     }
@@ -1046,9 +967,7 @@ struct FontGroupDetailView: View {
     }
 
     private func livePreviewFont(group: FontGroup) -> Font {
-        let chineseScale = group.selectedFile(in: .chinese)
-            .flatMap { fileScales[$0.id] } ?? wholeScale
-        let size = 24 * CGFloat(chineseScale) / 100
+        let size = 24 * CGFloat(wholeScale) / 100
         if let url = store.previewURL(group: group) {
             return fontFromFile(url: url, size: size)
         }
@@ -1064,10 +983,6 @@ struct FontGroupDetailView: View {
         } else if let chinese = group.selectedFile(in: .chinese) {
             wholeScale = Double(chinese.scalePercent)
         }
-        fileScales = Dictionary(
-            uniqueKeysWithValues: group.visibleFiles.map {
-                ($0.id, Double($0.scalePercent))
-            })
     }
 
     private func fileSizeText(group: FontGroup, file: FontGroupFile) -> String {
@@ -1080,47 +995,23 @@ struct FontGroupDetailView: View {
         return String(format: "%.0f KB", max(1, size / 1024))
     }
 
-    private func apply(group: FontGroup, category: FontFileCategory?) {
+    /// 勾选哪几个就只应用哪几个：没勾的类别不动，不再弹类别菜单。
+    private func applySelected(group: FontGroup) {
         guard mgr.dsready && mgr.vfsready && mgr.sbxready else {
             showNotInitialized = true
             return
         }
-        if category == nil {
-            for menuCategory in FontFileCategory.menuCategories {
-                let files = group.files(in: menuCategory)
-                if files.count > 1,
-                   group.selectedFile(in: menuCategory) == nil {
-                    pendingWholeApply = true
-                    categoryPicker = menuCategory
-                    return
-                }
-                if files.count == 1,
-                   group.selectedFile(in: menuCategory) == nil,
-                   let only = files.first {
-                    store.setSelected(groupID: group.id,
-                                      fileID: only.id,
-                                      selected: true)
-                }
-            }
-        }
-        if let category,
-           group.selectedFile(in: category) == nil {
-            let files = group.files(in: category)
-            if files.count > 1 {
-                categoryPicker = category
-                return
-            }
-            if let only = files.first {
-                store.setSelected(groupID: group.id,
-                                  fileID: only.id,
-                                  selected: true)
-            }
-        }
+        let selectedCount = group.visibleFiles.filter {
+            $0.selected && $0.category != .other
+        }.count
+        guard selectedCount > 0 else { return }
+        applying = true
         Task { @MainActor in
             await Task.yield()
             let result = store.apply(groupID: group.id,
-                                     category: category,
+                                     category: nil,
                                      mgr: mgr)
+            applying = false
             if result.ok, !result.shouldPromptRespring {
                 mgr.respring()
             } else {
