@@ -187,6 +187,25 @@ struct FontLibraryView: View {
     @State private var resultMessage: String?
     @State private var showAddManual = false
     @State private var manualURL = ""
+    @State private var packages: [InstalledFontPackage] = FontPackageStore.loadAll()
+    @State private var chinesePackageID: String? = FontPackageStore.chineseID
+    @State private var latinPackageID: String? = FontPackageStore.latinID
+    @State private var applyingPackageKey: String?
+    @State private var importingPackage = false
+    @State private var importKind: ImportKind = .package
+
+    /// 本地导入两种：字体包 zip（推荐）/ 原始字体文件（兼容模式，手机现转）。
+    private enum ImportKind {
+        case package
+        case rawFont
+    }
+
+    /// 字体包应用方式：整包 / 只换中文槽 / 只换英文数字槽。
+    private enum PackageApplyMode: String {
+        case whole
+        case chinese
+        case latin
+    }
 
     var body: some View {
         NavigationStack {
@@ -235,10 +254,58 @@ struct FontLibraryView: View {
                     }
                 } footer: {
                     if let loadError = indexStore.loadError {
-                        Text(loadError)
+                        Text(loadError).foregroundColor(.primary.opacity(0.72))
                     } else {
-                        Text("点进作者源选字体，先点「下载」，下好再点「应用」注销生效。")
+                        Text("点进作者源选字体，先点「下载」，字体包下好点「应用整包」注销生效；旧格式字体应用时手机现转。")
+                            .foregroundColor(.primary.opacity(0.72))
                     }
+                }
+
+                Section {
+                    if packages.isEmpty {
+                        Text("还没有字体包。去云端作者源下载，或在下面本地导入一个字体包 zip。")
+                            .foregroundColor(.primary.opacity(0.72))
+                    }
+                    if let mixed = mixedRestorePackage {
+                        Button {
+                            applyPackage(mixed, mode: .whole)
+                        } label: {
+                            Label("一键恢复同一款（整包应用「\(mixed.name)」）",
+                                  systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        .disabled(applyingPackageKey != nil)
+                    }
+                    ForEach(packages) { package in
+                        packageRow(package)
+                            .swipeActions {
+                                Button(role: .destructive) {
+                                    FontPackageStore.remove(package)
+                                    reloadPackages()
+                                    resultMessage = "已删除「\(package.name)」字体包，当前系统字体不受影响。"
+                                } label: {
+                                    Label("删除字体包", systemImage: "trash")
+                                }
+                            }
+                    }
+                    Button {
+                        importKind = .package
+                        showimporter = true
+                    } label: {
+                        if importingPackage {
+                            HStack(spacing: 6) {
+                                ProgressView().scaleEffect(0.8)
+                                Text("正在解包字体包…")
+                            }
+                        } else {
+                            Label("本地导入字体包（只选一个 .zip）", systemImage: "archivebox")
+                        }
+                    }
+                    .disabled(importingPackage)
+                } header: {
+                    Text("字体包 · 中文 / 英文数字自由搭配")
+                } footer: {
+                    Text("\(slotStatusText)。「整包应用」中文英文同一款；也可以只换中文、只换英文数字自由混搭，混搭后点「一键恢复同一款」即可还原。左滑可删除字体包。")
+                        .foregroundColor(.primary.opacity(0.72))
                 }
 
                 Section {
@@ -252,6 +319,11 @@ struct FontLibraryView: View {
                     Button(role: .destructive) {
                         let result = FontOverwriteSafety.restoreAll(mgr: mgr, primaryTarget: selectedTarget.path)
                         mgr.logmsg("[Fonts] restore target=\(selectedTarget.rawValue) ok=\(result.ok) \(result.message)")
+                        if result.ok {
+                            FontPackageStore.clearSlotSelection()
+                            chinesePackageID = nil
+                            latinPackageID = nil
+                        }
                         resultMessage = result.message
                         if result.ok { mgr.respring() }
                     } label: {
@@ -264,8 +336,11 @@ struct FontLibraryView: View {
                                 Image(systemName: "textformat")
                                     .environment(\.locale, Locale(identifier: "en_US"))
                                     .foregroundColor(.primary.opacity(0.72))
-                                Text(font.name)
-                                    .font(viewfontfile(path: font.path, size: 17))
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(font.name)
+                                        .font(viewfontfile(path: font.path, size: 17))
+                                    FontBadge(text: "原始字体 · 兼容模式（手机现转）", color: .orange)
+                                }
                                 Spacer()
                                 Button {
                                     if !FileManager.default.fileExists(atPath: font.path) {
@@ -279,7 +354,7 @@ struct FontLibraryView: View {
                                     let target = selectedTarget
                                     let name = font.name
                                     applyingLocal = name
-                                    mgr.logmsg("[font-conv] local apply \(name) 开始后台转换")
+                                    mgr.logmsg("[font-conv] local apply \(name) 原始字体兼容模式开始后台转换")
                                     Task.detached(priority: .userInitiated) {
                                         let converted = FontConverter.convert(sfui: url)
                                         await MainActor.run {
@@ -290,7 +365,12 @@ struct FontLibraryView: View {
                                                 result = FontOverwriteSafety.backupAndOverwrite(mgr: mgr, target: target.path, sourceURL: converted.sfui)
                                             }
                                             applyingLocal = nil
-                                            if result.ok { mgr.logmsg("font changed to \(name)") } else { mgr.logmsg("font overwrite refused: \(result.message)") }
+                                            if result.ok {
+                                                FontPackageStore.clearSlotSelection()
+                                                chinesePackageID = nil
+                                                latinPackageID = nil
+                                                mgr.logmsg("font changed to \(name) (local raw)")
+                                            } else { mgr.logmsg("font overwrite refused: \(result.message)") }
                                             resultMessage = result.ok ? "已换成「\(name)」，正在注销桌面生效。" : result.message
                                             if result.ok { mgr.respring() }
                                         }
@@ -313,14 +393,16 @@ struct FontLibraryView: View {
                     }
 
                     Button {
+                        importKind = .rawFont
                         showimporter = true
                     } label: {
-                        Label("本地导入字体", systemImage: "folder.badge.plus")
+                        Label("本地导入原始字体（兼容模式）", systemImage: "folder.badge.plus")
                     }
                 } header: {
-                    Text("本地字体")
+                    Text("本地原始字体（兼容模式）")
                 } footer: {
-                    Text("本地导入需为处理好的字体文件（.ttf / .otf / .ttc）。")
+                    Text("推荐用上面的字体包 zip。原始字体（.ttf / .otf / .ttc）是兼容模式，应用时手机现转双槽位；「作用范围」只影响这里和恢复原字体。")
+                        .foregroundColor(.primary.opacity(0.72))
                 }
 
                 Section {
@@ -347,13 +429,20 @@ struct FontLibraryView: View {
             .task {
                 await indexStore.refresh()
             }
+            .onAppear {
+                reloadPackages()
+            }
             .fileImporter(
                 isPresented: $showimporter,
-                allowedContentTypes: [.font],
+                allowedContentTypes: importKind == .package ? [.zip] : [.font],
                 allowsMultipleSelection: false
             ) { result in
                 if case .success(let urls) = result, let importurl = urls.first {
-                    importfont(importurl)
+                    if importKind == .package {
+                        importpackage(importurl)
+                    } else {
+                        importfont(importurl)
+                    }
                 }
             }
             .alert("本地添加作者源", isPresented: $showAddManual) {
@@ -376,6 +465,193 @@ struct FontLibraryView: View {
                 Button("好", role: .cancel) { resultMessage = nil }
             } message: {
                 Text(resultMessage ?? "")
+            }
+        }
+    }
+
+    // MARK: - 字体包自由搭配
+
+    private var slotStatusText: String {
+        func slotName(_ id: String?) -> String {
+            guard let id else { return "原字体" }
+            return packages.first { $0.id == id }?.name ?? "已删除的字体包"
+        }
+        return "当前中文：\(slotName(chinesePackageID)) · 英文数字：\(slotName(latinPackageID))"
+    }
+
+    /// 混搭状态（中文/英文数字不是同一款）时，一键恢复以中文那款整包为准；
+    /// 中文那款已被删则用英文数字那款。
+    private var mixedRestorePackage: InstalledFontPackage? {
+        guard let chinesePackageID, let latinPackageID,
+              chinesePackageID != latinPackageID else { return nil }
+        return packages.first { $0.id == chinesePackageID }
+            ?? packages.first { $0.id == latinPackageID }
+    }
+
+    private func reloadPackages() {
+        packages = FontPackageStore.loadAll()
+        chinesePackageID = FontPackageStore.chineseID
+        latinPackageID = FontPackageStore.latinID
+    }
+
+    @ViewBuilder
+    private func packageRow(_ package: InstalledFontPackage) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(package.name)
+                    .font(package.previewPath.map { viewfontfile(path: $0, size: 17) }
+                          ?? .system(size: 17))
+                FontBadge(text: package.sourceText, color: .green)
+                if chinesePackageID == package.id, latinPackageID == package.id {
+                    FontBadge(text: "当前整包", color: .blue)
+                } else {
+                    if chinesePackageID == package.id {
+                        FontBadge(text: "当前中文", color: .blue)
+                    }
+                    if latinPackageID == package.id {
+                        FontBadge(text: "当前英文数字", color: .blue)
+                    }
+                }
+            }
+            if let previewPath = package.previewPath {
+                Text("松果字体全局预览 Aa 123")
+                    .font(viewfontfile(path: previewPath, size: 15))
+                    .foregroundColor(.primary.opacity(0.72))
+                    .lineLimit(1)
+            }
+            HStack(spacing: 8) {
+                packageApplyButton(package, mode: .whole, title: "整包应用", prominent: true)
+                packageApplyButton(package, mode: .chinese, title: "只换中文", prominent: false)
+                packageApplyButton(package, mode: .latin, title: "只换英文数字", prominent: false)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    @ViewBuilder
+    private func packageApplyButton(_ package: InstalledFontPackage,
+                                    mode: PackageApplyMode,
+                                    title: String,
+                                    prominent: Bool) -> some View {
+        let key = "\(package.id)-\(mode.rawValue)"
+        // borderedProminent / bordered 是两种样式类型，不能三目混用，分开写。
+        if prominent {
+            Button {
+                applyPackage(package, mode: mode)
+            } label: {
+                packageApplyLabel(key: key, title: title)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .disabled(applyingPackageKey != nil)
+        } else {
+            Button {
+                applyPackage(package, mode: mode)
+            } label: {
+                packageApplyLabel(key: key, title: title)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(applyingPackageKey != nil)
+        }
+    }
+
+    @ViewBuilder
+    private func packageApplyLabel(key: String, title: String) -> some View {
+        if applyingPackageKey == key {
+            HStack(spacing: 4) {
+                ProgressView().scaleEffect(0.8)
+                Text("应用中")
+            }
+        } else {
+            Text(title)
+        }
+    }
+
+    /// 字体包应用：整包双槽位一起换，或只换一个槽位自由搭配。
+    /// 包内文件已预拆好，直接覆写，手机不再现转。
+    private func applyPackage(_ package: InstalledFontPackage, mode: PackageApplyMode) {
+        guard applyingPackageKey == nil else { return }
+        if mode != .latin, FontOverwriteSafety.pingfangTarget(mgr) == nil {
+            resultMessage = "中文槽位没找到，先确认已初始化完成，再回来应用。"
+            return
+        }
+        applyingPackageKey = "\(package.id)-\(mode.rawValue)"
+        mgr.logmsg("[font-pkg] apply \(mode.rawValue) \(package.name) id=\(package.id) 直接覆写，不现转")
+        Task { @MainActor in
+            await Task.yield()
+            let result: (ok: Bool, message: String)
+            switch mode {
+            case .whole:
+                result = FontOverwriteSafety.backupAndOverwriteDual(
+                    mgr: mgr, sfuiURL: package.sfuiURL, pingfangURL: package.pingfangURL)
+                if result.ok {
+                    FontPackageStore.setChineseID(package.id)
+                    FontPackageStore.setLatinID(package.id)
+                }
+            case .chinese:
+                // 上面已确认中文槽位存在，这里再取一次防状态变化。
+                if let target = FontOverwriteSafety.pingfangTarget(mgr) {
+                    result = FontOverwriteSafety.backupAndOverwrite(
+                        mgr: mgr, target: target, sourceURL: package.pingfangURL)
+                } else {
+                    result = (false, "中文槽位没找到，先确认已初始化完成，再回来应用。")
+                }
+                if result.ok { FontPackageStore.setChineseID(package.id) }
+            case .latin:
+                result = FontOverwriteSafety.backupAndOverwrite(
+                    mgr: mgr, target: laramgr.fontpath, sourceURL: package.sfuiURL)
+                if result.ok { FontPackageStore.setLatinID(package.id) }
+            }
+            applyingPackageKey = nil
+            reloadPackages()
+            if result.ok {
+                mgr.logmsg("font package applied \(mode.rawValue) \(package.name)")
+            } else {
+                mgr.logmsg("font package overwrite refused: \(result.message)")
+            }
+            switch mode {
+            case .whole:
+                resultMessage = result.ok
+                    ? "已整包应用「\(package.name)」，中文英文同一款，正在注销桌面生效。"
+                    : result.message
+            case .chinese:
+                resultMessage = result.ok
+                    ? "已把中文换成「\(package.name)」，正在注销桌面生效。"
+                    : result.message
+            case .latin:
+                resultMessage = result.ok
+                    ? "已把英文数字换成「\(package.name)」，正在注销桌面生效。"
+                    : result.message
+            }
+            if result.ok { mgr.respring() }
+        }
+    }
+
+    /// 本地导入字体包：只选一个 zip，解包校验后分槽位存储。
+    func importpackage(_ url: URL) {
+        guard !importingPackage else { return }
+        importingPackage = true
+        let fallbackName = url.deletingPathExtension().lastPathComponent
+        Task.detached(priority: .userInitiated) {
+            let installResult = Result {
+                try FontPackageStore.install(zipURL: url,
+                                             fallbackName: fallbackName,
+                                             source: "local")
+            }
+            await MainActor.run {
+                importingPackage = false
+                switch installResult {
+                case .success(let package):
+                    reloadPackages()
+                    mgr.logmsg("[font-pkg] local import ok \(package.name) id=\(package.id)")
+                    resultMessage = "字体包「\(package.name)」已导入，点「整包应用」即可换上。"
+                case .failure(let error):
+                    let message = (error as? FontPackageError)?.message
+                        ?? "字体包导入失败，换个包再试。"
+                    mgr.logmsg("[font-pkg] local import failed: \(message)")
+                    resultMessage = message
+                }
             }
         }
     }
@@ -516,14 +792,46 @@ struct fontrepostate: Identifiable {
 	}
 
 struct fontrepofont: Decodable, Identifiable {
-    var id: String { url }
+    var id: String { downloadKey }
     let name: String
-    let url: String
+    /// 旧格式主字体地址（兼容老 fonts.json，应用时手机现转）。
+    let url: String?
     let format: String?
-    /// 预览小字体地址（几十 KB，只含字体名+示例字），未下载时先拉它渲染预览。
+    /// 预览小字体地址（几十 KB），未下载时先单独拉它渲染预览，
+    /// 不用等整包/整字体下完。新旧格式都可填。
     let preview: String?
-    /// 苹方槽文件地址（中文），应用时与主字体双槽位一起覆写；老源没有则只换主字体。
+    /// 旧格式苹方槽文件地址（兼容字段，保留解码；旧格式应用走本地现转，不再单独下它）。
     let pingfang: String?
+    /// 新格式字体包地址（fonts.json 字段名 package）：一款一 zip
+    /// （manifest.json + SFUI.ttf + PingFangUI.ttc + preview.ttf），
+    /// 电脑预拆好，下载解包直接应用，不现转。
+    /// 属性名避开 Swift 上下文关键字 package，叫 packageURL。
+    let packageURL: String?
+
+    enum CodingKeys: String, CodingKey {
+        case name, url, format, preview, pingfang
+        case packageURL = "package"
+    }
+
+    var isPackage: Bool { packageURL != nil }
+    /// 下载状态/进度用的唯一键，字体包优先。
+    var downloadKey: String { packageURL ?? url ?? name }
+}
+
+/// 小徽标：字体包 / 旧格式 / 兼容模式等标注。
+struct FontBadge: View {
+    let text: String
+    var color: Color = .primary.opacity(0.72)
+
+    var body: some View {
+        Text(text)
+            .font(.caption2)
+            .foregroundColor(color)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color.secondary.opacity(0.12))
+            .clipShape(Capsule())
+    }
 }
 
 struct repofontrow: View {
@@ -536,20 +844,25 @@ struct repofontrow: View {
     @State private var applying = false
     @State private var previewFont: Font?
     @State private var previewSampleFont: Font?
+    @State private var installedPackage: InstalledFontPackage?
 
-    private var downloading: Bool { repostore.downloading.contains(font.url) }
-    private var progress: Double? { repostore.downloadProgress[font.url] }
+    private var downloading: Bool { repostore.downloading.contains(font.downloadKey) }
+    private var progress: Double? { repostore.downloadProgress[font.downloadKey] }
 
-    /// 名字渲染字体：已下载用完整字体，未下载用预览小字体，都没有用系统字体。
+    /// 名字渲染字体：旧格式已下载用完整字体；字体包和未下载时用云端单独加载的
+    /// 预览小字体（包内 preview.ttf 是子集，可能缺字体名用字，不拿它渲染名字）。
     private func nameFont(localurl: URL?) -> Font {
-        if downloaded, let localurl {
+        if downloaded, !font.isPackage, let localurl {
             return viewfontfile(path: localurl.path, size: 17)
         }
         return previewFont ?? .system(size: 17)
     }
 
     private func sampleFont(localurl: URL?) -> Font? {
-        if downloaded, let localurl {
+        if let installedPackage, let previewPath = installedPackage.previewPath {
+            return viewfontfile(path: previewPath, size: 15)
+        }
+        if downloaded, !font.isPackage, let localurl {
             return viewfontfile(path: localurl.path, size: 15)
         }
         return previewSampleFont
@@ -559,10 +872,17 @@ struct repofontrow: View {
         let localurl = localfonturl(repo: repo, font: font)
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(font.name)
-                    .font(nameFont(localurl: localurl))
+                HStack(spacing: 6) {
+                    Text(font.name)
+                        .font(nameFont(localurl: localurl))
+                    if font.isPackage {
+                        FontBadge(text: "字体包", color: .green)
+                    } else {
+                        FontBadge(text: "旧格式 · 手机转换", color: .orange)
+                    }
+                }
                 if let sample = sampleFont(localurl: localurl) {
-                    Text("永字八法 天地人和 Aa 123")
+                    Text("松果字体全局预览 Aa 123")
                         .font(sample)
                         .foregroundColor(.primary.opacity(0.72))
                         .lineLimit(1)
@@ -582,10 +902,11 @@ struct repofontrow: View {
                 } else if applying {
                     HStack(spacing: 6) {
                         ProgressView().scaleEffect(0.8)
-                        Text("转换字体中，请稍等…").font(.footnote).foregroundColor(.primary.opacity(0.72))
+                        Text(font.isPackage ? "应用中，请稍等…" : "转换字体中，请稍等…")
+                            .font(.footnote).foregroundColor(.primary.opacity(0.72))
                     }
                 } else if downloaded {
-                    Label("已下载", systemImage: "checkmark.circle.fill")
+                    Label(font.isPackage ? "已下载字体包" : "已下载", systemImage: "checkmark.circle.fill")
                         .font(.footnote).foregroundColor(.green)
                 }
             }
@@ -597,10 +918,10 @@ struct repofontrow: View {
                     if applying {
                         HStack(spacing: 4) {
                             ProgressView().scaleEffect(0.8)
-                            Text("转换中")
+                            Text(font.isPackage ? "应用中" : "转换中")
                         }
                     } else {
-                        Text("应用")
+                        Text(font.isPackage ? "应用整包" : "应用")
                     }
                 }
                 .buttonStyle(.borderedProminent)
@@ -626,26 +947,46 @@ struct repofontrow: View {
     }
 
     private func refreshDownloaded() {
+        if font.isPackage {
+            if let id = FontPackageStore.cloudPackageID(forKey: font.downloadKey),
+               let package = FontPackageStore.package(id: id) {
+                installedPackage = package
+                downloaded = true
+                return
+            }
+            // 对应关系丢了时按同名云端包兜底认领，避免重复下载。
+            if let package = FontPackageStore.loadAll()
+                .first(where: { $0.name == font.name && $0.source == "cloud" }) {
+                installedPackage = package
+                downloaded = true
+                return
+            }
+            installedPackage = nil
+            downloaded = false
+            return
+        }
         guard let localurl = localfonturl(repo: repo, font: font),
               FileManager.default.fileExists(atPath: localurl.path) else {
             downloaded = false
             return
         }
-        // 只认主字体：苹方槽由本地 App 应用时统一拆，不再下载现成苹方包。
         downloaded = true
     }
 
-    /// 未下载时自动拉预览小字体（几十 KB）缓存本地，渲染字体名+示例字。
+    /// 预览单独加载：云端 preview 小字体（几十 KB）先拉下来缓存，
+    /// 没下载整包/整字体也能看到长什么样。缓存名带字体名防 preview.ttf 重名串位。
     @MainActor
     private func loadPreview() async {
-        guard previewFont == nil, !downloaded,
+        guard previewFont == nil,
               let preview = font.preview, let remote = URL(string: preview)
         else { return }
+        if downloaded, !font.isPackage { return }
         let fm = FileManager.default
         let dir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("FontPreviews", isDirectory: true)
             .appendingPathComponent(sanitizefilename(repo.name), isDirectory: true)
-        let local = dir.appendingPathComponent(remote.lastPathComponent)
+        let local = dir.appendingPathComponent(
+            sanitizefilename(font.name) + "-" + remote.lastPathComponent)
         if !fm.fileExists(atPath: local.path) {
             // 顺序 fallback：预览先走所在线路，不通才切另一条。
             var previewData: Data?
@@ -675,7 +1016,9 @@ struct repofontrow: View {
             let ok = await repostore.dlfont(font, repo: repo)
             refreshDownloaded()
             if !(ok && downloaded) {
-                resultMessage = "字体下载失败，检查网络后重试。"
+                resultMessage = font.isPackage
+                    ? "字体包下载或解包失败，检查网络后重试；还不行看日志里的原因。"
+                    : "字体下载失败，检查网络后重试。"
             }
         }
     }
@@ -683,6 +1026,50 @@ struct repofontrow: View {
     @MainActor
     private func apply() {
         guard !applying, downloaded else { return }
+        if font.isPackage {
+            applyPackage()
+        } else {
+            applyLegacy()
+        }
+    }
+
+    /// 字体包整包应用：包内双槽位已预拆好，直接覆写，手机不再现转。
+    @MainActor
+    private func applyPackage() {
+        refreshDownloaded()
+        guard let package = installedPackage else {
+            resultMessage = "字体包文件不见了，重新下载再试。"
+            return
+        }
+        guard FontOverwriteSafety.pingfangTarget(mgr) != nil else {
+            resultMessage = "中文槽位没找到，先确认已初始化完成，再回来应用。"
+            return
+        }
+        applying = true
+        let name = font.name
+        mgr.logmsg("[font-pkg] apply whole \(name) id=\(package.id) 直接覆写双槽位，不现转")
+        Task { @MainActor in
+            await Task.yield()
+            let result = FontOverwriteSafety.backupAndOverwriteDual(
+                mgr: mgr, sfuiURL: package.sfuiURL, pingfangURL: package.pingfangURL)
+            applying = false
+            if result.ok {
+                FontPackageStore.setChineseID(package.id)
+                FontPackageStore.setLatinID(package.id)
+                mgr.logmsg("font changed to \(name) (package whole)")
+            } else {
+                mgr.logmsg("font package overwrite refused: \(result.message)")
+            }
+            resultMessage = result.ok
+                ? "已整包应用「\(name)」，中文英文同一款，正在注销桌面生效。"
+                : result.message
+            if result.ok { mgr.respring() }
+        }
+    }
+
+    /// 旧格式兼容：老 fonts.json 只有 url，应用时手机现转双槽位。
+    @MainActor
+    private func applyLegacy() {
         guard let localurl = localfonturl(repo: repo, font: font) else {
             resultMessage = "字体文件不见了，重新下载再试。"
             return
@@ -690,14 +1077,19 @@ struct repofontrow: View {
         applying = true
         let name = font.name
         // 转换放后台线程，界面显示「转换中」不卡；覆写回主线程做。
-        mgr.logmsg("[font-conv] apply \(name) 开始后台转换")
+        mgr.logmsg("[font-conv] apply \(name) 旧格式开始后台转换")
         Task.detached(priority: .userInitiated) {
             let converted = FontConverter.convert(sfui: localurl)
             await MainActor.run {
                 mgr.logmsg("[font-conv] apply \(name) sfui=\(converted.sfui.lastPathComponent) pingfang=\(converted.pingfang?.lastPathComponent ?? "nil")")
                 let result = FontOverwriteSafety.backupAndOverwriteDual(mgr: mgr, sfuiURL: converted.sfui, pingfangURL: converted.pingfang)
                 applying = false
-                if result.ok { mgr.logmsg("font changed to \(name)") } else { mgr.logmsg("font overwrite refused: \(result.message)") }
+                if result.ok {
+                    FontPackageStore.clearSlotSelection()
+                    mgr.logmsg("font changed to \(name) (legacy)")
+                } else {
+                    mgr.logmsg("font overwrite refused: \(result.message)")
+                }
                 resultMessage = result.ok ? "已换成「\(name)」，正在注销桌面生效。" : result.message
                 if result.ok { mgr.respring() }
             }
@@ -706,12 +1098,18 @@ struct repofontrow: View {
 }
 
 private func localfonturl(repo: fontrepodata, font: fontrepofont) -> URL? {
-    guard let remoteurl = URL(string: font.url) else { return nil }
+    guard let urlString = font.url, let remoteurl = URL(string: urlString) else { return nil }
     let fm = FileManager.default
     let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
     let repoDir = docs.appendingPathComponent("FontRepos")
         .appendingPathComponent(sanitizefilename(repo.name))
     return repoDir.appendingPathComponent(remoteurl.lastPathComponent)
+}
+
+/// 云端字体包 zip 下载暂存路径（解包成功后删掉，只留分槽位文件）。
+private func packageziplocalurl(repo: fontrepodata, font: fontrepofont) -> URL {
+    FontPackageStore.downloadsDir.appendingPathComponent(
+        sanitizefilename(repo.name + "-" + font.name) + ".zip")
 }
 
 private func sanitizefilename(_ name: String) -> String {
@@ -799,73 +1197,134 @@ final class fontrepostore: ObservableObject {
 
     func ensurerepofontsdownloaded(_ repo: fontrepodata) async {
         for font in repo.fonts {
-            guard let localurl = localfonturl(repo: repo, font: font) else { continue }
-            if FileManager.default.fileExists(atPath: localurl.path) {
+            if font.isPackage {
+                if let id = FontPackageStore.cloudPackageID(forKey: font.downloadKey),
+                   FontPackageStore.isInstalled(id: id) {
+                    continue
+                }
+            } else if let localurl = localfonturl(repo: repo, font: font),
+                      FileManager.default.fileExists(atPath: localurl.path) {
                 continue
             }
             await dlfont(font, repo: repo)
         }
     }
 
+    /// 下载一款字体。新格式下 zip 解包分槽位存储；旧格式只下主字体，
+    /// 应用时手机现转（兼容老 fonts.json）。
     @discardableResult
     func dlfont(_ font: fontrepofont, repo: fontrepodata) async -> Bool {
-        guard let remoteurl = URL(string: font.url) else { return false }
-        guard let localurl = localfonturl(repo: repo, font: font) else { return false }
+        if font.isPackage {
+            return await dlpackage(font, repo: repo)
+        }
+        guard let urlString = font.url, URL(string: urlString) != nil,
+              let localurl = localfonturl(repo: repo, font: font) else { return false }
         if FileManager.default.fileExists(atPath: localurl.path) { return true }
-
+        let key = font.downloadKey
         await MainActor.run {
-            downloading.insert(font.url)
-            downloadProgress[font.url] = 0
+            downloading.insert(key)
+            downloadProgress[key] = 0
         }
         defer {
             Task { @MainActor in
-                downloading.remove(font.url)
-                downloadProgress.removeValue(forKey: font.url)
+                downloading.remove(key)
+                downloadProgress.removeValue(forKey: key)
             }
         }
-
-        let url = font.url
-        // 顺序 fallback：先下载所在线路，失败才切另一条线路同路径，不并发不合并。
-        // 每次尝试都记日志：线路/地址/状态/耗时/大小，失败记原因，方便排查慢和失败。
-        func attempt(_ urlString: String, to local: URL, kind: String) async -> Bool {
-            guard let u = URL(string: urlString) else {
-                laramgr.shared.logmsg("[font-dl] \(font.name) \(kind) 地址无效 url=\(urlString)")
-                return false
-            }
-            let line = urlString.hasPrefix(AppConfig.dataPrimaryBase) ? "线路1(zy)"
-                : urlString.hasPrefix(AppConfig.dataGitHubBase) ? "线路2(GitHub)" : "其他源"
-            let start = Date()
-            let result = await FontDownloader.download(from: u, to: local) { value in
-                Task { @MainActor in self.downloadProgress[url] = value }
-            }
-            let elapsed = Date().timeIntervalSince(start)
-            let sizeText = result.bytes >= 0 ? "\(result.bytes)字节" : "未知"
-            if result.ok {
-                laramgr.shared.logmsg(String(format: "[font-dl] %@ %@ %@ 成功 status=%d 耗时=%.1fs 大小=%@ url=%@",
-                                             font.name, kind, line, result.status, elapsed, sizeText, urlString))
-            } else {
-                laramgr.shared.logmsg(String(format: "[font-dl] %@ %@ %@ 失败 status=%d 耗时=%.1fs 大小=%@ 原因=%@ url=%@",
-                                             font.name, kind, line, result.status, elapsed, sizeText,
-                                             result.reason ?? "未知", urlString))
-            }
-            return result.ok
+        var ok = false
+        for candidate in AppConfig.lineFallbackURLs(for: urlString) {
+            ok = await attemptDownload(fontName: font.name, key: key,
+                                       urlString: candidate, to: localurl, kind: "主字体(旧格式)")
+            if ok { break }
         }
-        var ok = FileManager.default.fileExists(atPath: localurl.path)
-        if !ok {
-            for urlString in AppConfig.lineFallbackURLs(for: font.url) {
-                ok = await attempt(urlString, to: localurl, kind: "主字体")
-                if ok { break }
-            }
-        }
-        // 只下主字体：苹方槽由本地 App 应用时统一拆，不再下现成苹方包。
-        if !ok {
-            await MainActor.run {
-                if let idx = repos.firstIndex(where: { $0.data?.name == repo.name }) {
-                    repos[idx].error = "字体下载失败，检查网络后重试。"
-                }
-            }
-        }
+        if !ok { await markRepoError(repo: repo) }
         return ok
+    }
+
+    /// 下载字体包 zip -> 解包校验 -> 分槽位存储，成功删 zip。
+    private func dlpackage(_ font: fontrepofont, repo: fontrepodata) async -> Bool {
+        guard let packageString = font.packageURL, URL(string: packageString) != nil else {
+            return false
+        }
+        if let id = FontPackageStore.cloudPackageID(forKey: font.downloadKey),
+           FontPackageStore.isInstalled(id: id) {
+            return true
+        }
+        let key = font.downloadKey
+        let zipLocal = packageziplocalurl(repo: repo, font: font)
+        await MainActor.run {
+            downloading.insert(key)
+            downloadProgress[key] = 0
+        }
+        defer {
+            Task { @MainActor in
+                downloading.remove(key)
+                downloadProgress.removeValue(forKey: key)
+            }
+        }
+        var downloadedZip = false
+        for candidate in AppConfig.lineFallbackURLs(for: packageString) {
+            downloadedZip = await attemptDownload(fontName: font.name, key: key,
+                                                  urlString: candidate, to: zipLocal, kind: "字体包zip")
+            if downloadedZip { break }
+        }
+        guard downloadedZip else {
+            await markRepoError(repo: repo)
+            return false
+        }
+        // 解包+校验放后台，不卡界面。
+        let fallbackName = font.name
+        let installResult = await Task.detached(priority: .userInitiated) {
+            Result { try FontPackageStore.install(zipURL: zipLocal,
+                                                  fallbackName: fallbackName,
+                                                  source: "cloud") }
+        }.value
+        switch installResult {
+        case .success(let package):
+            FontPackageStore.setCloudPackageID(package.id, forKey: key)
+            try? FileManager.default.removeItem(at: zipLocal)
+            laramgr.shared.logmsg("[font-pkg] \(font.name) 解包完成 id=\(package.id) 双槽位已分开存")
+            return true
+        case .failure(let error):
+            let message = (error as? FontPackageError)?.message ?? error.localizedDescription
+            laramgr.shared.logmsg("[font-pkg] \(font.name) 解包失败: \(message)")
+            await markRepoError(repo: repo)
+            return false
+        }
+    }
+
+    @MainActor
+    private func markRepoError(repo: fontrepodata) {
+        if let idx = repos.firstIndex(where: { $0.data?.name == repo.name }) {
+            repos[idx].error = "字体下载失败，检查网络后重试。"
+        }
+    }
+
+    /// 单次下载尝试：顺序 fallback 由调用方逐条试，每次都记日志
+    /// （线路/地址/状态/耗时/大小，失败记原因），方便排查慢和失败。
+    private func attemptDownload(fontName: String, key: String, urlString: String,
+                                 to local: URL, kind: String) async -> Bool {
+        guard let u = URL(string: urlString) else {
+            laramgr.shared.logmsg("[font-dl] \(fontName) \(kind) 地址无效 url=\(urlString)")
+            return false
+        }
+        let line = urlString.hasPrefix(AppConfig.dataPrimaryBase) ? "线路1(zy)"
+            : urlString.hasPrefix(AppConfig.dataGitHubBase) ? "线路2(GitHub)" : "其他源"
+        let start = Date()
+        let result = await FontDownloader.download(from: u, to: local) { value in
+            Task { @MainActor in self.downloadProgress[key] = value }
+        }
+        let elapsed = Date().timeIntervalSince(start)
+        let sizeText = result.bytes >= 0 ? "\(result.bytes)字节" : "未知"
+        if result.ok {
+            laramgr.shared.logmsg(String(format: "[font-dl] %@ %@ %@ 成功 status=%d 耗时=%.1fs 大小=%@ url=%@",
+                                         fontName, kind, line, result.status, elapsed, sizeText, urlString))
+        } else {
+            laramgr.shared.logmsg(String(format: "[font-dl] %@ %@ %@ 失败 status=%d 耗时=%.1fs 大小=%@ 原因=%@ url=%@",
+                                         fontName, kind, line, result.status, elapsed, sizeText,
+                                         result.reason ?? "未知", urlString))
+        }
+        return result.ok
     }
 
     private func fetchrepo(_ urlString: String) async throws -> fontrepodata {

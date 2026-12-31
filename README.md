@@ -44,17 +44,25 @@
   "fonts": [
     {
       "name": "霞鹜文楷",
-      "url": "https://example.com/fonts/LXGWWenKai-SFUI.ttf",
-      "format": "truetype",
+      "package": "https://example.com/packages/LXGWWenKai.zip",
       "preview": "https://example.com/previews/LXGWWenKai-preview.ttf"
+    },
+    {
+      "name": "旧格式示例",
+      "url": "https://example.com/fonts/Example-SFUI.ttf",
+      "format": "truetype",
+      "preview": "https://example.com/previews/Example-preview.ttf",
+      "pingfang": "https://example.com/fonts/Example-PingFangUI.ttc"
     }
   ]
 }
 ```
 
 - `repo_name` 是源的名字，`repo_author` 是作者名，`repo_icon` 是图标地址（可不填）。
-- `fonts` 里一款字体一条：`name` 是显示的名字，`url` 是字体文件的下载地址，`format` 填 `truetype`。
-- `preview` 是预览小字体地址，可不填；填了用户没下载就能先看到字体长什么样。预览小字体就是只留字体名和几个示例字的极小字体文件，几十 KB 就够。
+- `fonts` 里一款字体一条，两种格式二选一：
+  - **字体包（推荐，1.4.0 起）**：填 `package`，一款字体一个 zip 下载地址。包里固定 4 个文件：`manifest.json`（包说明，含 id、显示名、各文件 sha256）、`SFUI.ttf`（英文/数字槽）、`PingFangUI.ttc`（中文槽）、`preview.ttf`（预览小字体）。电脑预先拆好双槽位，用户下载解包直接整包应用，手机不再现转；中文和英文数字还能和别的字体包自由搭配。
+  - **旧格式（兼容）**：填 `url`（主字体地址）+ `format: "truetype"`，`pingfang` 可填可不填。App 里会标注「旧格式 · 手机转换」，应用时手机现转双槽位。
+- `preview` 是预览小字体地址，可不填；填了用户没下载整包/整字体就能先看到字体长什么样（单独加载，几十 KB 就够，只留字体名和几个示例字）。
 
 ### 2. sources.json：多个作者的总名单（可选）
 
@@ -77,8 +85,10 @@
 
 ### 字体文件有什么要求
 
-- 要用**处理好的 SFUI 等长字体**（内部名字是 SFUI、和系统原字体一样大），普通的 ttf 直接放进来用不了。
-- 文件名建议用英文，比如 `LXGWWenKai-SFUI.ttf`，别带空格和中文，免得下载出错。
+- 字体包 zip 里只能有上面那 4 个文件，文件名固定，不要带目录、不要加密、不要用特殊压缩方式（普通 zip 的 deflate 就行）。`SFUI.ttf` 要处理成和系统原字体等长，`PingFangUI.ttc` 要含系统私有苹方名（112 face），`manifest.json` 里写清 id、显示名和各文件 sha256，App 解包时会逐个校验。
+- 旧格式要用**处理好的 SFUI 等长字体**（内部名字是 SFUI、和系统原字体一样大），普通的 ttf 直接放进来用不了。
+- 文件名建议用英文，比如 `LXGWWenKai.zip`，别带空格和中文，免得下载出错。
+- 用户本地导入也一样：字体库里「本地导入字体包」只选一个 zip 就行；原始字体文件走「兼容模式」导入。
 
 ### 文件放哪
 

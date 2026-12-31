@@ -49,7 +49,7 @@ struct AboutView: View {
                 Section("注意事项") {
                     Text("支持 \(config.supportedIOS)，且需有对应机型的偏移配置；不支持的设备不会强行运行。")
                     Text("初始化是实验性功能，极少数情况可能崩溃重启，重启后恢复原样。")
-                    Text("本地导入的字体需为处理好的 .ttf / .otf / .ttc；生僻字可能回退系统字体。")
+                    Text("推荐用字体包（云端下载或本地导入 .zip），中文英文可自由搭配；原始字体文件是兼容模式。生僻字可能回退系统字体。")
                     Text("键盘、表情符号及个别指定系统字体的界面可能换不到，属正常现象。")
                 }
                 .font(.subheadline)
@@ -62,6 +62,7 @@ struct AboutView: View {
                     Text("支持的机型")
                 } footer: {
                     Text("实际以偏移配置覆盖为准：初始化页显示「支持」即可用；没有配置的机型/构建不会运行。")
+                        .foregroundColor(.primary.opacity(0.72))
                 }
 
                 Section("开源致谢") {

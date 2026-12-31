@@ -48,6 +48,7 @@ struct InitView: View {
                     Text("设备状态")
                 } footer: {
                     Text("支持范围 \(config.supportedIOS)，且需有对应机型的偏移配置。")
+                        .foregroundColor(.primary.opacity(0.72))
                 }
 
                 Section {
@@ -100,6 +101,7 @@ struct InitView: View {
                 } footer: {
                     if isdebugged() {
                         Text("检测到调试器连接，初始化不可用。")
+                            .foregroundColor(.primary.opacity(0.72))
                     } else if let humanError {
                         Text(humanError).foregroundColor(.red)
                     }
