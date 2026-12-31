@@ -96,9 +96,9 @@ final class FontCatalogStore: ObservableObject {
     var currentLineText: String {
         if measuring { return "正在测速" }
         if let latency = latencies[selectedLine] {
-            return "\(selectedLine.shortTitle) · \(Int(latency))ms"
+            return "\(selectedLine.title) · \(Int(latency))ms"
         }
-        return selectedLine.shortTitle
+        return selectedLine.title
     }
 
     func refresh(autoMeasure: Bool) async {
@@ -169,7 +169,7 @@ final class FontCatalogStore: ObservableObject {
             loadError = "字体列表拉取失败，检查网络后重试。"
         }
         laramgr.shared.logmsg(
-            "[font-catalog] refresh line=\(selectedLine.rawValue) ownSources=\(sourceStore.sources.count) customSources=\(sourceStore.manualSources.count) items=\(items.count)")
+            "[font-catalog] refresh line=\(selectedLine.rawValue) title=\(selectedLine.title) index=\(selectedLine.indexURL) ownSources=\(sourceStore.sources.count) customSources=\(sourceStore.manualSources.count) items=\(items.count) names=\(items.map { $0.font.name }.joined(separator: ","))")
     }
 
     func measureLines() async {
@@ -590,6 +590,9 @@ struct FontCatalogView: View {
 
     private var catalogFooterText: String {
         var text: String = "共 \(filteredItems.count) 个字体组，当前\(store.currentLineText)。"
+        if store.selectedLine == .primary {
+            text += "服务器列表如与最新字体不一致，右上角切换云端线路到 GitHub 数据仓。"
+        }
         text += "下载完成后自动导入本地字体。"
         if let warning: String = store.sourceWarning {
             text += " " + warning

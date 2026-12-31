@@ -86,7 +86,17 @@ enum FontConverter {
     }
 
     private static func makeSingleFaceTTC(from data: Data) -> Data? {
-        guard let face = extractBestFace(from: data) else { return nil }
+        guard var face = extractBestFace(from: data),
+              let parsed = faces(face)?.first else { return nil }
+        // TTC 内表偏移是相对 TTC 文件头的绝对偏移。v1.5.2 只拼了
+        // 16 字节头没平移表目录偏移，name/cmap 全错位 16 字节，
+        // CoreText 读不出字形（锁屏实测失败根因）。逐表 +16。
+        for (_, table) in parsed.tables {
+            putU32(&face, table.entry + 8, UInt32(table.offset + 16))
+        }
+        if let head = parsed.tables["head"] {
+            putU32(&face, head.offset + 8, 0)
+        }
         var out = Data(count: 16)
         out.replaceSubrange(0..<4, with: Array("ttcf".utf8))
         putU32(&out, 4, 0x00010000)

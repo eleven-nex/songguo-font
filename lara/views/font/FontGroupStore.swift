@@ -9,6 +9,7 @@
 import Foundation
 import Combine
 import CryptoKit
+import CoreText
 
 enum FontFileCategory: String, Codable, CaseIterable, Identifiable {
     case chinese
@@ -1001,7 +1002,7 @@ final class FontGroupStore: ObservableObject {
                 continue
             }
             guard let target = targetPath(for: itemCategory, mgr: mgr) else {
-                skipped.append("\(itemCategory.title)系统槽位没找到，未应用。")
+                skipped.append("\(itemCategory.title)系统槽位没找到，未应用。诊断已记日志，关于页查看日志发回。")
                 continue
             }
             guard let source = scaledSourceURL(group: group, file: file) else {
@@ -1027,16 +1028,18 @@ final class FontGroupStore: ObservableObject {
                 shouldPromptRespring: false)
         }
 
-        // 先读全部原文件，任一槽位失败就回滚已写槽位，不留半套。
-        var originals: [String: Data] = [:]
+        // 先读全部原文件；读不了的类别单独跳过，不连累其他类别。
         var readablePlan: [(category: FontFileCategory, file: FontGroupFile, target: String, source: URL)] = []
         for item in plan {
             if let original = FontOverwriteSafety.readFile(mgr, item.target),
                !original.isEmpty {
-                originals[item.target] = original
                 readablePlan.append(item)
             } else {
-                skipped.append("\(item.category.title)系统槽位读不了，未应用。")
+                let exists = FileManager.default.fileExists(atPath: item.target)
+                let size = mgr.vfssize(path: item.target)
+                laramgr.shared.logmsg(
+                    "[font-slot] \(item.category.rawValue) unreadable target=\(item.target) exists=\(exists) vfsSize=\(size)")
+                skipped.append("\(item.category.title)系统槽位读不了，未应用。路径与原因已记日志。")
             }
         }
         plan = readablePlan
@@ -1055,23 +1058,20 @@ final class FontGroupStore: ObservableObject {
             let result = FontOverwriteSafety.backupAndOverwrite(
                 mgr: mgr, target: item.target, sourceURL: item.source)
             if !result.ok {
-                for done in plan where appliedCategories.contains(done.category) {
-                    if let original = originals[done.target] {
-                        _ = FontOverwriteSafety.overwriteData(
-                            mgr: mgr, target: done.target, data: original)
-                    }
-                }
-                if appliedCategories.contains(.keyboard) {
-                    _ = FontOverwriteSafety.clearKeyboardCache()
-                }
                 laramgr.shared.logmsg(
-                    "[font-group] apply failed group=\(group.name) category=\(item.category.rawValue) reason=\(result.message)")
-                return FontApplyOutcome(
-                    ok: false, applied: [],
-                    untouched: FontFileCategory.menuCategories,
-                    skippedReasons: skipped,
-                    message: "\(item.category.title)没换上：\(result.message) 已恢复应用前状态。",
-                    shouldPromptRespring: false)
+                    "[font-group] apply failed group=\(group.name) category=\(item.category.rawValue) target=\(item.target) reason=\(result.message)")
+                if category != nil {
+                    // 单项应用失败保持原状（覆写层已自回滚校验）。
+                    return FontApplyOutcome(
+                        ok: false, applied: [],
+                        untouched: FontFileCategory.menuCategories,
+                        skippedReasons: skipped,
+                        message: "\(item.category.title)没换上：\(result.message)",
+                        shouldPromptRespring: false)
+                }
+                // 整组应用单类失败不连累其他类：成功类别保留，逐个提示。
+                skipped.append("\(item.category.title)没换上：\(result.message)")
+                continue
             }
             appliedCategories.append(item.category)
             pendingApplied[item.category.rawValue] = "\(group.id)|\(item.file.id)"
@@ -1134,24 +1134,90 @@ final class FontGroupStore: ObservableObject {
         case .latin:
             return laramgr.fontpath
         case .italic:
-            return laramgr.italicfontpath
+            return probeTarget(category, laramgr.italicfontpaths, mgr)
         case .lock:
-            return laramgr.lockfontpath
+            return probeTarget(category, laramgr.lockfontpaths, mgr)
         case .battery:
-            return laramgr.batteryfontpath
+            return probeTarget(category, laramgr.batteryfontpaths, mgr)
         case .keyboard:
-            let hit = laramgr.keyboardfontpaths.first {
-                FontOverwriteSafety.readFile(mgr, $0) != nil
-            }
-            laramgr.shared.logmsg(
-                "[font-keyboard] target probe hit=\(hit ?? "none") candidates=\(laramgr.keyboardfontpaths.joined(separator: ","))")
-            return hit
+            return probeTarget(category, laramgr.keyboardfontpaths, mgr)
         case .cjkFallback:
-            return laramgr.cjkfallbackfontpaths.first {
-                FontOverwriteSafety.readFile(mgr, $0) != nil
-            }
+            return probeTarget(category, laramgr.cjkfallbackfontpaths, mgr)
         case .other:
             return nil
+        }
+    }
+
+    /// 按候选顺序探测可读目标；全读不到时把 Fonts 各子目录与
+    /// CorePrivate 的实际文件名记进日志，下次实测能直接定位真路径。
+    private func probeTarget(_ category: FontFileCategory,
+                             _ candidates: [String],
+                             _ mgr: laramgr) -> String? {
+        var seen = Set<String>()
+        for path in candidates where seen.insert(path).inserted {
+            if let data = FontOverwriteSafety.readFile(mgr, path),
+               !data.isEmpty {
+                laramgr.shared.logmsg(
+                    "[font-slot] \(category.rawValue) probe hit=\(path) size=\(data.count)")
+                return path
+            }
+            let exists = FileManager.default.fileExists(atPath: path)
+            let size = mgr.vfssize(path: path)
+            laramgr.shared.logmsg(
+                "[font-slot] \(category.rawValue) probe miss=\(path) exists=\(exists) vfsSize=\(size)")
+        }
+        logFontDirectories(mgr)
+        logCoreTextFontURLs(category)
+        return nil
+    }
+
+    /// 按系统内部名反查真实文件路径，区分“文件不存在”与“读不到”。
+    private func logCoreTextFontURLs(_ category: FontFileCategory) {
+        let names: [String]
+        switch category {
+        case .battery:
+            names = [".SFUIRounded-Regular", ".SFUIRounded-Bold",
+                     "SFUIRounded-Regular"]
+        case .italic:
+            names = [".SFUI-RegularItalic", ".SFUI-BoldItalic"]
+        case .lock:
+            names = ["ADTNumeric", ".ADTNumeric-Regular"]
+        case .keyboard:
+            names = ["Keycaps", ".Keycaps-Regular"]
+        default:
+            names = []
+        }
+        for name in names {
+            let font = CTFontCreateWithName(name as CFString, 12, nil)
+            let url = CTFontCopyAttribute(font, kCTFontURLAttribute) as? URL
+            let psName = CTFontCopyPostScriptName(font) as String
+            laramgr.shared.logmsg(
+                "[font-diag] ctfont name=\(name) ps=\(psName) url=\(url?.path ?? "none")")
+        }
+    }
+
+    private func logFontDirectories(_ mgr: laramgr) {
+        let dirs = [
+            "/System/Library/PrivateFrameworks/FontServices.framework/CorePrivate",
+            "/System/Library/Fonts",
+            "/System/Library/Fonts/Core",
+            "/System/Library/Fonts/CoreUI",
+            "/System/Library/Fonts/CoreAddition",
+            "/System/Library/Fonts/LanguageSupport",
+            "/System/Library/Fonts/Cache"
+        ]
+        for dir in dirs {
+            if let items = mgr.vfslistdir(path: dir) {
+                let names = items.map { $0.isDir ? "\($0.name)/" : $0.name }
+                    .sorted().joined(separator: ",")
+                laramgr.shared.logmsg("[font-diag] \(dir): \(names)")
+            } else if let names = try? FileManager.default
+                .contentsOfDirectory(atPath: dir) {
+                laramgr.shared.logmsg(
+                    "[font-diag] \(dir): \(names.sorted().joined(separator: ","))")
+            } else {
+                laramgr.shared.logmsg("[font-diag] \(dir): list failed")
+            }
         }
     }
 

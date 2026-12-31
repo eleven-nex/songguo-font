@@ -223,10 +223,12 @@ enum FontOverwriteSafety {
     /// 有备份的槽位一起恢复；没有备份的槽位不乱写。
     static func restoreAll(mgr: laramgr, primaryTarget: String) -> (ok: Bool, message: String) {
         var result = restore(mgr: mgr, target: primaryTarget)
-        var targets = laramgr.pingfangfontpaths + [
-            laramgr.fontpath, laramgr.italicfontpath,
-            laramgr.lockfontpath, laramgr.batteryfontpath
-        ] + laramgr.keyboardfontpaths + laramgr.cjkfallbackfontpaths
+        var targets = laramgr.pingfangfontpaths + [laramgr.fontpath]
+            + laramgr.italicfontpaths + laramgr.lockfontpaths
+            + laramgr.batteryfontpaths + laramgr.keyboardfontpaths
+            + laramgr.cjkfallbackfontpaths
+        var seenTargets = Set<String>()
+        targets = targets.filter { seenTargets.insert($0).inserted }
         targets.removeAll { $0 == primaryTarget }
         var keyboardRestored = result.ok
             && laramgr.keyboardfontpaths.contains(primaryTarget)

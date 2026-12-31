@@ -157,19 +157,42 @@ final class laramgr: ObservableObject {
     ]
     // 以下槽位按系统字体文件名接入，实际影响范围仍须实机验证；
     // 覆写前会先读原文件，读不到就不写并明确报错。
+    // v1.5.2 实测（iOS 27.1）：Fonts/Core 下 SFUIRounded 读不了、
+    // Keycaps 三候选全没找到。iOS 18+ 中文槽已迁 CorePrivate，
+    // 其余槽位大概率同样迁走，故每类都按候选顺序探测可读目标：
+    // CorePrivate 优先，再 Fonts 各子目录。探测不到时日志列目录诊断。
+    private static let corePrivateDir =
+        "/System/Library/PrivateFrameworks/FontServices.framework/CorePrivate"
+    static func fontCandidates(_ filename: String) -> [String] {
+        [
+            "/System/Library/Fonts/CoreUI/\(filename)",
+            "/System/Library/Fonts/Core/\(filename)",
+            "\(corePrivateDir)/\(filename)",
+            "/System/Library/Fonts/CoreAddition/\(filename)",
+            "/System/Library/Fonts/LanguageSupport/\(filename)",
+            "/System/Library/Fonts/Cache/\(filename)",
+            "/System/Library/Fonts/\(filename)"
+        ]
+    }
     static let lockfontpath = "/System/Library/Fonts/Core/ADTNumeric.ttc"
-    static let batteryfontpath = "/System/Library/Fonts/Core/SFUIRounded.ttf"
-    /// 键盘槽公开源码证据为 CoreAddition/Keycaps.ttc（iOS 15/16）；
-    /// 现代系统布局未实机确认，按候选顺序探测可读目标，不乱写。
-    static let keyboardfontpaths = [
-        "/System/Library/Fonts/CoreAddition/Keycaps.ttc",
-        "/System/Library/Fonts/Core/Keycaps.ttc",
-        "/System/Library/Fonts/Cache/Keycaps.ttc"
+    static let batteryfontpath = "/System/Library/Fonts/CoreUI/SFUIRounded.ttf"
+    // iOS 27 固件清单：ADTNumeric/SFUIItalic 在 Fonts/Core；
+    // Keycaps/SFUIRounded 不在 Core/CoreAddition，推断在 Fonts/CoreUI
+    // （iOS 16.2 目录树亦在 CoreUI）。候选顺序按证据强弱排。
+    static let lockfontpaths = [
+        "/System/Library/Fonts/Core/ADTNumeric.ttc"
+    ] + fontCandidates("ADTNumeric.ttc")
+    static let batteryfontpaths = fontCandidates("SFUIRounded.ttf") + [
+        "/System/Library/PrivateFrameworks/UIKitCore.framework/SFProRoundedStatusBar.ttf"
     ]
-    static let cjkfallbackfontpaths = [
-        "/System/Library/Fonts/Core/CJKSymbolsFallback.ttc",
-        "/System/Library/Fonts/LanguageSupport/CJKSymbolsFallback.ttc"
+    static let italicfontpaths = [
+        "/System/Library/Fonts/Core/SFUIItalic.ttf"
+    ] + fontCandidates("SFUIItalic.ttf")
+    static let keyboardfontpaths = fontCandidates("Keycaps.ttc") + [
+        "/System/Library/PrivateFrameworks/TextInput.framework/Keycaps.ttc",
+        "/System/Library/PrivateFrameworks/KeyboardServices.framework/Keycaps.ttc"
     ]
+    static let cjkfallbackfontpaths = fontCandidates("CJKSymbolsFallback.ttc")
     init() {}
 
     struct AppInfo {
