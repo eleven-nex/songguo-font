@@ -21,7 +21,11 @@ struct AboutView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack { aboutBodyStage4 }
+    }
+
+    private var aboutBodyStage1: AnyView {
+        AnyView(
             List {
                 Section {
                     HStack(spacing: 14) {
@@ -123,12 +127,24 @@ struct AboutView: View {
                         .listRowSeparator(.hidden)
                 }
             }
+        )
+    }
+
+    private var aboutBodyStage2: AnyView {
+        AnyView(
+            aboutBodyStage1
             .task { await config.fetch() }
             .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 96) }
             .navigationTitle("关于")
             .onAppear {
                 offsetStatus = RemoteProfileUpdater.shared.offsetCacheStatus()
             }
+        )
+    }
+
+    private var aboutBodyStage3: AnyView {
+        AnyView(
+            aboutBodyStage2
             .confirmationDialog(
                 "删除偏移缓存？",
                 isPresented: $showDeleteOffsetCache,
@@ -147,6 +163,12 @@ struct AboutView: View {
             } message: {
                 Text("只删除偏移缓存，不影响已应用字体和已下载字体。删除后下次一键初始化重新拉云端偏移。")
             }
+        )
+    }
+
+    private var aboutBodyStage4: AnyView {
+        AnyView(
+            aboutBodyStage3
             .alert("提示", isPresented: Binding(
                 get: { offsetMessage != nil },
                 set: { if !$0 { offsetMessage = nil } }
@@ -158,6 +180,7 @@ struct AboutView: View {
             .sheet(isPresented: $showLogs) {
                 LogsView(logger: globallogger)
             }
-        }
+        )
     }
+
 }

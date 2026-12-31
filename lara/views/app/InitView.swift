@@ -28,7 +28,11 @@ struct InitView: View {
     private var busy: Bool { starting || fetchingProfile || mgr.dsrunning || mgr.vfsrunning || mgr.sbxrunning }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack { initBodyStage3 }
+    }
+
+    private var initBodyStage1: AnyView {
+        AnyView(
             List {
                 Section {
                     LabeledContent { Text(machine) } label: { Label("机型", systemImage: "iphone") }
@@ -136,11 +140,23 @@ struct InitView: View {
                         .listRowSeparator(.hidden)
                 }
             }
+        )
+    }
+
+    private var initBodyStage2: AnyView {
+        AnyView(
+            initBodyStage1
             .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 96) }
             .navigationTitle("初始化")
             .onAppear {
                 refreshOffsetDetail()
             }
+        )
+    }
+
+    private var initBodyStage3: AnyView {
+        AnyView(
+            initBodyStage2
             .alert("本地偏移缓存有问题", isPresented: $showBadCacheDialog) {
                 Button("重新拉取云端偏移") {
                     fetchProfile(deleteInvalidCacheFirst: true, thenStart: true)
@@ -152,8 +168,9 @@ struct InitView: View {
             } message: {
                 Text("\(badCacheDetail)\n重新拉取会先删除这份坏缓存，再从云端下载并继续初始化。")
             }
-        }
+        )
     }
+
 
     private enum StepState { case todo, running, done, failed }
 

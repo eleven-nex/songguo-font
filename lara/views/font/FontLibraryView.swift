@@ -291,7 +291,11 @@ struct FontLibraryView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack { libraryBodyStage4 }
+    }
+
+    private var libraryBodyStage1: AnyView {
+        AnyView(
             List {
                 if !(mgr.dsready && mgr.vfsready && mgr.sbxready) {
                     Section {
@@ -313,9 +317,7 @@ struct FontLibraryView: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("字体库")
                                     .font(.headline)
-                                Text(catalogStore.items.isEmpty
-                                     ? "点进去加载可下载字体 · \(catalogStore.currentLineText)"
-                                     : "\(catalogStore.downloadableCount) 个可下载 · \(catalogStore.currentLineText)")
+                                Text(catalogEntrySubtitle)
                                     .font(.footnote)
                                     .foregroundColor(.primary.opacity(0.72))
                             }
@@ -460,6 +462,12 @@ struct FontLibraryView: View {
                         .listRowSeparator(.hidden)
                 }
             }
+        )
+    }
+
+    private var libraryBodyStage2: AnyView {
+        AnyView(
+            libraryBodyStage1
             .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 96) }
             .navigationTitle("字体库")
             .onAppear {
@@ -470,6 +478,12 @@ struct FontLibraryView: View {
                     await catalogStore.refresh(autoMeasure: true)
                 }
             }
+        )
+    }
+
+    private var libraryBodyStage3: AnyView {
+        AnyView(
+            libraryBodyStage2
             .fileImporter(
                 isPresented: $showimporter,
                 allowedContentTypes: importKind == .package ? [.zip] : [.font],
@@ -483,6 +497,12 @@ struct FontLibraryView: View {
                     }
                 }
             }
+        )
+    }
+
+    private var libraryBodyStage4: AnyView {
+        AnyView(
+            libraryBodyStage3
             .alert("提示", isPresented: Binding(
                 get: { resultMessage != nil },
                 set: { if !$0 { resultMessage = nil } }
@@ -491,10 +511,18 @@ struct FontLibraryView: View {
             } message: {
                 Text(resultMessage ?? "")
             }
-        }
+        )
     }
 
+
     // MARK: - 字体包自由搭配
+
+    private var catalogEntrySubtitle: String {
+        if catalogStore.items.isEmpty {
+            return "点进去加载可下载字体 · \(catalogStore.currentLineText)"
+        }
+        return "\(catalogStore.downloadableCount) 个可下载 · \(catalogStore.currentLineText)"
+    }
 
     private var slotStatusText: String {
         func slotName(_ id: String?) -> String {

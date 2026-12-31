@@ -588,7 +588,19 @@ struct FontCatalogView: View {
         }
     }
 
-    var body: some View {
+    private var catalogFooterText: String {
+        var text: String = "共 \(filteredItems.count) 个字体组，当前\(store.currentLineText)。"
+        text += "下载完成后自动导入本地字体。"
+        if let warning: String = store.sourceWarning {
+            text += " " + warning
+        }
+        return text
+    }
+
+    var body: some View { catalogBodyStage4 }
+
+    private var catalogBodyStage1: AnyView {
+        AnyView(
         List {
             Section {
                 HStack(spacing: 10) {
@@ -664,7 +676,7 @@ struct FontCatalogView: View {
                         }
                     }
                 } footer: {
-                    Text("共 \(filteredItems.count) 个字体组，当前\(store.currentLineText)。下载完成后自动导入本地字体。\(store.sourceWarning.map { " " + $0 } ?? "")")
+                    Text(catalogFooterText)
                 }
             }
 
@@ -674,6 +686,12 @@ struct FontCatalogView: View {
                     .listRowSeparator(.hidden)
             }
         }
+        )
+    }
+
+    private var catalogBodyStage2: AnyView {
+        AnyView(
+            catalogBodyStage1
         .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 96) }
         .navigationTitle("字体库")
         .navigationBarTitleDisplayMode(.inline)
@@ -696,6 +714,12 @@ struct FontCatalogView: View {
                 }
             }
         }
+        )
+    }
+
+    private var catalogBodyStage3: AnyView {
+        AnyView(
+            catalogBodyStage2
         .refreshable {
             visibleCount = 15
             await store.refresh(autoMeasure: true)
@@ -711,6 +735,12 @@ struct FontCatalogView: View {
         .sheet(isPresented: $showSourceManager) {
             CustomSourceManagerView(store: store)
         }
+        )
+    }
+
+    private var catalogBodyStage4: AnyView {
+        AnyView(
+            catalogBodyStage3
         .alert("下载完成", isPresented: Binding(
             get: { !store.completionMessages.isEmpty },
             set: { if !$0, !store.completionMessages.isEmpty {
@@ -725,7 +755,9 @@ struct FontCatalogView: View {
         } message: {
             Text(store.completionMessage ?? "")
         }
+        )
     }
+
 }
 
 private struct FontCatalogRow: View {
@@ -973,7 +1005,11 @@ private struct CustomSourceManagerView: View {
     @State private var deletingEntry: FontSourceEntry?
 
     var body: some View {
-        NavigationStack {
+        NavigationStack { sourceManagerStage4 }
+    }
+
+    private var sourceManagerStage1: AnyView {
+        AnyView(
             List {
                 if sourceStore.manualSources.isEmpty {
                     Section {
@@ -1015,6 +1051,12 @@ private struct CustomSourceManagerView: View {
                     }
                 }
             }
+        )
+    }
+
+    private var sourceManagerStage2: AnyView {
+        AnyView(
+            sourceManagerStage1
             .navigationTitle("自定义源管理")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1030,6 +1072,12 @@ private struct CustomSourceManagerView: View {
                     }
                 }
             }
+        )
+    }
+
+    private var sourceManagerStage3: AnyView {
+        AnyView(
+            sourceManagerStage2
             .alert("添加自定义源", isPresented: $adding) {
                 TextField("粘贴 sources.json 或 fonts.json 链接", text: $linkText)
                     .textInputAutocapitalization(.never)
@@ -1067,6 +1115,12 @@ private struct CustomSourceManagerView: View {
                 }
                 Button("取消", role: .cancel) { editingEntry = nil }
             }
+        )
+    }
+
+    private var sourceManagerStage4: AnyView {
+        AnyView(
+            sourceManagerStage3
             .confirmationDialog(
                 "删除这个自定义源？",
                 isPresented: Binding(
@@ -1094,6 +1148,7 @@ private struct CustomSourceManagerView: View {
             } message: {
                 Text(message ?? "")
             }
-        }
+        )
     }
+
 }

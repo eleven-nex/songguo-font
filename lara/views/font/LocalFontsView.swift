@@ -52,7 +52,10 @@ struct LocalFontsView: View {
         let category: FontFileCategory
     }
 
-    var body: some View {
+    var body: some View { localBodyStage4 }
+
+    private var localBodyStage1: AnyView {
+        AnyView(
         List {
             if store.groups.isEmpty {
                 Section {
@@ -102,6 +105,12 @@ struct LocalFontsView: View {
                 }
             }
         }
+        )
+    }
+
+    private var localBodyStage2: AnyView {
+        AnyView(
+            localBodyStage1
         .overlay {
             if importing {
                 VStack(spacing: 10) {
@@ -145,6 +154,12 @@ struct LocalFontsView: View {
         .sheet(isPresented: $showDestinationPicker) {
             destinationPicker
         }
+        )
+    }
+
+    private var localBodyStage3: AnyView {
+        AnyView(
+            localBodyStage2
         .alert("同名文件已存在", isPresented: Binding(
             get: { !conflictNames.isEmpty },
             set: { if !$0 { conflictNames = [] } }
@@ -202,6 +217,12 @@ struct LocalFontsView: View {
         } message: {
             Text("只删除本地这组文件，不会恢复系统原字体。正在使用的字体仍继续生效；想换回原样，请另外点“恢复原字体”。")
         }
+        )
+    }
+
+    private var localBodyStage4: AnyView {
+        AnyView(
+            localBodyStage3
         .confirmationDialog(
             categoryPicker.map { "选择\($0.category.title)字体" } ?? "选择字体",
             isPresented: Binding(
@@ -264,7 +285,9 @@ struct LocalFontsView: View {
         } message: {
             Text(message ?? "")
         }
+        )
     }
+
 
     // MARK: - 列表行
 
@@ -666,7 +689,12 @@ struct FontGroupDetailView: View {
     private var group: FontGroup? { store.group(id: groupID) }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack { detailBodyStage4 }
+            .presentationDetents([.medium, .large])
+    }
+
+    private var detailBodyStage1: AnyView {
+        AnyView(
             Group {
                 if let group {
                     List {
@@ -769,6 +797,12 @@ struct FontGroupDetailView: View {
                         .foregroundColor(.primary.opacity(0.72))
                 }
             }
+        )
+    }
+
+    private var detailBodyStage2: AnyView {
+        AnyView(
+            detailBodyStage1
             .navigationTitle(group?.name ?? "字体详情")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -799,6 +833,12 @@ struct FontGroupDetailView: View {
                     Text("系统只有一个\(request.file.category.title)位置。切换后会取消勾选原来的\(request.current.filename)，原字体仍保留在组里。")
                 }
             }
+        )
+    }
+
+    private var detailBodyStage3: AnyView {
+        AnyView(
+            detailBodyStage2
             .confirmationDialog(
                 "删除这个字体文件？",
                 isPresented: Binding(
@@ -851,6 +891,12 @@ struct FontGroupDetailView: View {
             } message: {
                 Text("系统只有一个对应位置，只能选一个应用。")
             }
+        )
+    }
+
+    private var detailBodyStage4: AnyView {
+        AnyView(
+            detailBodyStage3
             .alert("还没初始化", isPresented: $showNotInitialized) {
                 Button("去初始化") {
                     dismiss()
@@ -876,9 +922,9 @@ struct FontGroupDetailView: View {
             } message: {
                 Text(outcome?.message ?? "")
             }
-        }
-        .presentationDetents([.medium, .large])
+        )
     }
+
 
     @ViewBuilder
     private func fileRow(group: FontGroup, file: FontGroupFile) -> some View {
