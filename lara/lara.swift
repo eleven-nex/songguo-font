@@ -13,8 +13,22 @@ import Darwin
 var weonadebugbuild_pjbweouttahereexclamationmark: Bool = false
 var gAutorunMode: Bool = false
 
+final class SongguoAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        handleEventsForBackgroundURLSession identifier: String,
+        completionHandler: @escaping () -> Void
+    ) {
+        _ = FontCatalogStore.shared
+        FontBackgroundDownloader.shared.backgroundCompletionHandler =
+            completionHandler
+    }
+}
+
 @main
 struct lara: App {
+    @UIApplicationDelegateAdaptor(SongguoAppDelegate.self)
+    private var appDelegate
     @StateObject private var mgr = laramgr.shared
     @Environment(\.scenePhase) var scenephase
     @State private var selectedtab = 0
@@ -44,7 +58,7 @@ struct lara: App {
                     }
                     .tag(0)
 
-                FontLibraryView(mgr: mgr)
+                FontLibraryView(mgr: mgr, goInit: { selectedtab = 0 })
                     .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 96) }
                     .tabItem {
                         Label("字体库", systemImage: "character.book.closed.fill")

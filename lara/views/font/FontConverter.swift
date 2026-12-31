@@ -32,6 +32,200 @@ enum FontConverter {
         return (fixedSFUI, cachedGeneratedPingFang(from: sfui))
     }
 
+    /// 是否有足够中文覆盖。参考 App 导入时先看中文覆盖，再决定
+    /// 普通中文字体转 PingFangUI，还是标为“其他”。
+    static func hasChineseCoverage(_ data: Data) -> Bool {
+        guard let faceList = faces(data), !faceList.isEmpty else { return false }
+        let common = "的一是了不人在有他这为之大来以个中上们到说国和地也子时道出而要于就下得可你年生自会那后能对着事其里所去行过家十用发天如然作方成者多日都三小军二无同么经法当起与好看学进种将还分此心前面又定见只主没公从"
+        var bestCommon = 0
+        var bestHan = 0
+        for face in faceList {
+            guard let cmap = parseCmap(data, face) else { continue }
+            let covered = common.unicodeScalars.filter { cmap[Int($0.value)] != nil }.count
+            let han = cmap.keys.filter { glyphClass($0) == .han }.count
+            bestCommon = max(bestCommon, covered)
+            bestHan = max(bestHan, han)
+        }
+        return bestCommon >= 40 || bestHan >= 500
+    }
+
+    /// 已是特殊用途成品、但文件名不是系统完整名时不强行转换。
+    /// 例如 MaShanZheng-SFUI.ttf 保留原名并标“其他”。
+    static func isSpecialPurposeFilename(_ filename: String) -> Bool {
+        let exact: Set<String> = [
+            "PingFangUI.ttc", "SFUI.ttf", "SFUIItalic.ttf",
+            "ADTNumeric.ttc", "SFUIRounded.ttf", "Keycaps.ttc",
+            "CJKSymbolsFallback.ttc"
+        ]
+        if exact.contains(filename) { return false }
+        let lower = filename.lowercased()
+        return ["sfui", "pingfang", "adtnumeric", "cjksymbolsfallback",
+                "sfuimono", "sfuirounded", "keycaps"].contains { lower.contains($0) }
+    }
+
+    /// 从普通字体生成英文数字槽。沿用现有标点、字宽和 trak 修正。
+    static func makeSFUI(from data: Data) -> Data? {
+        let source = tag(data, 0) == "ttcf" ? extractBestFace(from: data) : data
+        guard let source, tag(source, 0) != "OTTO" else { return nil }
+        let rebuilt = rebuildSFUI(source)
+        let base = (rebuilt != nil && rebuilt!.count <= source.count) ? rebuilt! : source
+        return patchSFUI(base) ?? base
+    }
+
+    /// 生成锁屏数字 TTC。内部结构沿用来源字体的最佳 face；
+    /// 是否只影响锁屏大时钟仍须实机验证。
+    static func makeLockTTC(from data: Data) -> Data? {
+        makeSingleFaceTTC(from: data)
+    }
+
+    /// 生成键盘 Keycaps.ttc。公开证据只确认目标文件名与路径，
+    /// 内部 face 名/字重结构未确认；这里沿用来源最佳 face，
+    /// 不改名冒充系统结构，实际生效范围待实机验证。
+    static func makeKeyboardTTC(from data: Data) -> Data? {
+        makeSingleFaceTTC(from: data)
+    }
+
+    private static func makeSingleFaceTTC(from data: Data) -> Data? {
+        guard let face = extractBestFace(from: data) else { return nil }
+        var out = Data(count: 16)
+        out.replaceSubrange(0..<4, with: Array("ttcf".utf8))
+        putU32(&out, 4, 0x00010000)
+        putU32(&out, 8, 1)
+        putU32(&out, 12, 16)
+        out.append(face)
+        return out
+    }
+
+    /// 生成电池/圆体数字槽。是否只影响电池百分比须实机验证。
+    static func makeBatteryFont(from data: Data) -> Data? {
+        makeSFUI(from: data)
+    }
+
+    /// 修复直接导入的 PingFangUI.ttc：结构齐全时只修字宽；
+    /// 缺系统私有 face 名或 face 太少时，抽最佳 face 重新生成。
+    static func repairPingFangUI(_ data: Data) -> Data? {
+        if tag(data, 0) == "ttcf", let faceList = faces(data) {
+            func containsUTF16BE(_ text: String) -> Bool {
+                var needle = Data()
+                for unit in text.utf16 {
+                    needle.append(UInt8(unit >> 8))
+                    needle.append(UInt8(unit & 0xFF))
+                }
+                return data.range(of: needle) != nil
+            }
+            let hasPrivateNames = containsUTF16BE(".PingFangUIText")
+                && containsUTF16BE(".PingFangUIDisplay")
+            if faceList.count >= 28, hasPrivateNames {
+                return patchWidths(data) ?? data
+            }
+            guard let face = extractBestFace(from: data),
+                  let generated = makePingFangTTC(from: face) else { return nil }
+            return patchWidths(generated) ?? generated
+        }
+        guard let generated = makePingFangTTC(from: data) else { return nil }
+        return patchWidths(generated) ?? generated
+    }
+
+    /// 普通中文 TTF / 旧 PingFang.ttc 转 PingFangUI.ttc。
+    static func makePingFangUI(from data: Data) -> Data? {
+        if tag(data, 0) == "ttcf" { return repairPingFangUI(data) }
+        guard let generated = makePingFangTTC(from: data) else { return nil }
+        return patchWidths(generated) ?? generated
+    }
+
+    /// 按百分比缩放显示大小：反向调整 unitsPerEm，字形和字宽
+    /// 一起等比变化。每次都从组内原文件生成，不叠加缩放。
+    static func scaleFont(_ data: Data, percent: Int) -> Data? {
+        let clamped = min(120, max(80, percent))
+        if clamped == 100 { return data }
+        guard let faceList = faces(data), !faceList.isEmpty else { return nil }
+        var out = data
+        var headOffsets = Set<Int>()
+        for face in faceList {
+            guard let head = face.tables["head"],
+                  head.offset + 20 <= out.count,
+                  !headOffsets.contains(head.offset) else { continue }
+            headOffsets.insert(head.offset)
+            let upm = max(1, u16(out, head.offset + 18))
+            let scaledUPM = max(16, min(16384,
+                Int((Double(upm) * 100.0 / Double(clamped)).rounded())))
+            putU16(&out, head.offset + 18, scaledUPM)
+            putU32(&out, head.offset + 8, 0)
+        }
+        guard !headOffsets.isEmpty else { return nil }
+        // 更新各 face 目录里 head 表校验和。
+        for face in faceList {
+            guard let head = face.tables["head"] else { continue }
+            putU32(&out, head.entry + 4,
+                   checksum(out, head.offset, head.length))
+        }
+        return out
+    }
+
+    /// 从 TTC 抽中文覆盖最好的 face，重建成独立 TTF 数据。
+    static func extractBestFace(from data: Data) -> Data? {
+        guard let faceList = faces(data), !faceList.isEmpty else { return nil }
+        if tag(data, 0) != "ttcf" { return data }
+        var bestIndex = 0
+        var bestScore = -1
+        for (index, face) in faceList.enumerated() {
+            let cmap = parseCmap(data, face) ?? [:]
+            let han = cmap.keys.filter { glyphClass($0) == .han }.count
+            let score = han * 10 + cmap.count
+            if score > bestScore {
+                bestScore = score
+                bestIndex = index
+            }
+        }
+        let face = faceList[bestIndex]
+        var tables: [(tag: String, data: Data)] = []
+        for (tableTag, info) in face.tables where tableTag != "DSIG" {
+            guard info.offset + info.length <= data.count else { return nil }
+            tables.append((tableTag,
+                           Data(data[info.offset..<(info.offset + info.length)])))
+        }
+        guard tables.contains(where: { $0.tag == "glyf" }),
+              tables.contains(where: { $0.tag == "cmap" }) else { return nil }
+        tables.sort { $0.tag < $1.tag }
+        var pow2 = 1
+        var entrySelector = 0
+        while pow2 * 2 <= tables.count { pow2 *= 2; entrySelector += 1 }
+        var cursor = 12 + tables.count * 16
+        var offsets: [Int] = []
+        for table in tables {
+            cursor = (cursor + 3) & ~3
+            offsets.append(cursor)
+            cursor += table.data.count
+        }
+        var out = Data(count: cursor)
+        out.replaceSubrange(0..<4, with: Array([0, 1, 0, 0]))
+        putU16(&out, 4, tables.count)
+        putU16(&out, 6, pow2 * 16)
+        putU16(&out, 8, entrySelector)
+        putU16(&out, 10, tables.count * 16 - pow2 * 16)
+        var headOffset: Int?
+        for (index, table) in tables.enumerated() {
+            var tableData = table.data
+            if table.tag == "head", tableData.count >= 12 {
+                putU32(&tableData, 8, 0)
+                headOffset = offsets[index]
+            }
+            out.replaceSubrange(offsets[index]..<(offsets[index] + tableData.count),
+                                with: tableData)
+            let entry = 12 + index * 16
+            out.replaceSubrange(entry..<(entry + 4), with: Array(table.tag.utf8))
+            putU32(&out, entry + 4,
+                   checksum(out, offsets[index], tableData.count))
+            putU32(&out, entry + 8, UInt32(offsets[index]))
+            putU32(&out, entry + 12, UInt32(tableData.count))
+        }
+        if let headOffset {
+            let adjustment = 0xB1B0AFBA &- checksum(out, 0, out.count)
+            putU32(&out, headOffset + 8, adjustment)
+        }
+        return out
+    }
+
     /// SFUI trak tracking 清零（原地改数值，不改名不删表，
     /// 目录顺序和其余表一律不动）。无 trak 或失败返回 nil 用原文件。
     private static func cachedTrakZeroed(_ source: URL) -> URL? {

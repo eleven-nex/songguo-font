@@ -57,16 +57,18 @@ struct InstalledFontPackage: Identifiable, Codable, Equatable {
     var sfuiPath: String
     var pingfangPath: String
     var previewPath: String?
+    var keycapsPath: String?
 
     var sfuiURL: URL { URL(fileURLWithPath: sfuiPath) }
     var pingfangURL: URL { URL(fileURLWithPath: pingfangPath) }
     var previewURL: URL? { previewPath.map { URL(fileURLWithPath: $0) } }
+    var keycapsURL: URL? { keycapsPath.map { URL(fileURLWithPath: $0) } }
     var sourceText: String { source == "cloud" ? "云端字体包" : "本地字体包" }
 }
 
 enum FontPackageStore {
     private static let allowedEntries: Set<String> = [
-        "SFUI.ttf", "PingFangUI.ttc", "preview.ttf", "manifest.json"
+        "SFUI.ttf", "PingFangUI.ttc", "Keycaps.ttc", "preview.ttf", "manifest.json"
     ]
     private static let chineseKey = "songguo.slot.chinesePackageID"
     private static let latinKey = "songguo.slot.latinPackageID"
@@ -130,7 +132,7 @@ enum FontPackageStore {
         }
         let entries = try ZipReader.entries(zipData)
         for name in entries.keys where !allowedEntries.contains(name) {
-            throw FontPackageError(message: "字体包里有不认识的文件「\(name)」，只支持松果字体包（SFUI.ttf + PingFangUI.ttc + preview.ttf + manifest.json）。")
+            throw FontPackageError(message: "字体包里有不认识的文件「\(name)」，只支持松果字体包（SFUI.ttf + PingFangUI.ttc + Keycaps.ttc + preview.ttf + manifest.json）。")
         }
         guard let sfui = entries["SFUI.ttf"], let pingfang = entries["PingFangUI.ttc"] else {
             throw FontPackageError(message: "字体包不完整，缺英文数字槽 SFUI.ttf 或中文槽 PingFangUI.ttc。")
@@ -168,6 +170,10 @@ enum FontPackageStore {
         guard pingfang.count >= 4, Array(pingfang.prefix(4)) == Array("ttcf".utf8) else {
             throw FontPackageError(message: "中文槽 PingFangUI.ttc 不是有效的苹方字体文件，包可能损坏了。")
         }
+        let keycaps = entries["Keycaps.ttc"]
+        if let keycaps, !(keycaps.count >= 4 && Array(keycaps.prefix(4)) == Array("ttcf".utf8)) {
+            throw FontPackageError(message: "键盘槽 Keycaps.ttc 不是有效的 TTC 字体文件，包可能损坏了。")
+        }
         let preview = entries["preview.ttf"]
         if let preview, !isTrueType(preview) {
             throw FontPackageError(message: "预览字体 preview.ttf 不是有效的字体文件，包可能损坏了。")
@@ -188,6 +194,9 @@ enum FontPackageStore {
             try fm.createDirectory(at: staging, withIntermediateDirectories: true)
             try sfui.write(to: staging.appendingPathComponent("SFUI.ttf"), options: .atomic)
             try pingfang.write(to: staging.appendingPathComponent("PingFangUI.ttc"), options: .atomic)
+            if let keycaps {
+                try keycaps.write(to: staging.appendingPathComponent("Keycaps.ttc"), options: .atomic)
+            }
             if let preview {
                 try preview.write(to: staging.appendingPathComponent("preview.ttf"), options: .atomic)
             }
@@ -220,7 +229,8 @@ enum FontPackageStore {
             source: source,
             sfuiPath: dest.appendingPathComponent("SFUI.ttf").path,
             pingfangPath: dest.appendingPathComponent("PingFangUI.ttc").path,
-            previewPath: preview == nil ? nil : dest.appendingPathComponent("preview.ttf").path
+            previewPath: preview == nil ? nil : dest.appendingPathComponent("preview.ttf").path,
+            keycapsPath: keycaps == nil ? nil : dest.appendingPathComponent("Keycaps.ttc").path
         )
         var list = loadAll().filter { $0.id != id }
         list.append(installed)
@@ -279,6 +289,10 @@ enum FontPackageStore {
         UserDefaults.standard.set(map, forKey: cloudMapKey)
     }
 
+    static func cloudKey(forPackageID id: String) -> String? {
+        cloudMap().first { $0.value == id }?.key
+    }
+
     // MARK: - 小工具
 
     static func sanitizeID(_ raw: String) -> String {
@@ -330,7 +344,7 @@ enum ZipReader {
         }
         let total = u16(bytes, eocd + 10)
         let centralOffset = Int(u32(bytes, eocd + 16))
-        guard total > 0, total <= 32, centralOffset < bytes.count else {
+        guard total > 0, total <= 128, centralOffset < bytes.count else {
             throw FontPackageError(message: "字体包内容不对，只支持一款一包的松果字体包。")
         }
 

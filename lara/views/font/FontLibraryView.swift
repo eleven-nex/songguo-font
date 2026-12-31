@@ -45,6 +45,10 @@ enum FontOverwriteSafety {
 
     static func isBlockedTarget(_ path: String) -> Bool {
         let lower = path.lowercased()
+        // CJKSymbolsFallback 与 Keycaps 是字体组明确接入的槽位，
+        // 不能被通用保护规则误拦；表情等仍拦截。
+        if lower.hasSuffix("/cjksymbolsfallback.ttc") { return false }
+        if lower.hasSuffix("/keycaps.ttc") { return false }
         return blockedFragments.contains { lower.contains($0) }
     }
 
@@ -80,6 +84,15 @@ enum FontOverwriteSafety {
     }
 
     static func backupURL(for target: String) -> URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let parent = ((target as NSString).deletingLastPathComponent as NSString)
+            .lastPathComponent
+        return docs.appendingPathComponent("Fonts", isDirectory: true)
+            .appendingPathComponent("Originals", isDirectory: true)
+            .appendingPathComponent("\(parent)-\((target as NSString).lastPathComponent)")
+    }
+
+    private static func legacyBackupURL(for target: String) -> URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         return docs.appendingPathComponent("Fonts", isDirectory: true)
             .appendingPathComponent("Originals", isDirectory: true)
@@ -127,9 +140,19 @@ enum FontOverwriteSafety {
         return (true, "字体已应用，正在注销桌面生效。")
     }
 
+    /// 事务回滚用：把应用前读到的原数据写回。
+    static func overwriteData(mgr: laramgr, target: String, data: Data) -> Bool {
+        if isBlockedTarget(target) { return false }
+        let result = mgr.lara_overwritefile(target: target, data: data)
+        if result.ok { lara_flush_font_caches() }
+        return result.ok
+    }
+
     static func restore(mgr: laramgr, target: String) -> (ok: Bool, message: String) {
         let backup = backupURL(for: target)
-        guard let data = try? Data(contentsOf: backup), !data.isEmpty else {
+        let data = (try? Data(contentsOf: backup))
+            ?? (try? Data(contentsOf: legacyBackupURL(for: target)))
+        guard let data, !data.isEmpty else {
             return (false, "没有原字体备份；重启手机即可恢复原字体。")
         }
         let res = mgr.lara_overwritefile(target: target, data: data)
@@ -163,15 +186,72 @@ enum FontOverwriteSafety {
         return (true, "字体已应用，中文英文一起换，正在注销桌面生效。")
     }
 
-    /// 恢复原字体：SFUI + 苹方两个槽位都恢复（有备份的才恢复）。
+    /// 清键盘缓存：只删 com.apple.keyboards 目录内内容。
+    /// 目录不存在视为无缓存；列目录或删除失败明确返回原因并记日志。
+    static func clearKeyboardCache() -> (ok: Bool, message: String) {
+        let dir = "/var/mobile/Library/Caches/com.apple.keyboards"
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: dir) else {
+            laramgr.shared.logmsg("[font-keyboard] cache dir missing, nothing to clear")
+            return (true, "键盘缓存目录不存在，无需清理。")
+        }
+        do {
+            let items = try fm.contentsOfDirectory(atPath: dir)
+            var failures: [String] = []
+            for item in items {
+                do {
+                    try fm.removeItem(atPath: (dir as NSString).appendingPathComponent(item))
+                } catch {
+                    failures.append("\(item)：\(error.localizedDescription)")
+                }
+            }
+            if failures.isEmpty {
+                laramgr.shared.logmsg("[font-keyboard] cache cleared items=\(items.count)")
+                return (true, "键盘缓存已清理。")
+            }
+            let message = "键盘缓存没清干净：\(failures.joined(separator: "；"))"
+            laramgr.shared.logmsg("[font-keyboard] cache clear failed \(message)")
+            return (false, message)
+        } catch {
+            let message = "键盘缓存目录读不了：\(error.localizedDescription)"
+            laramgr.shared.logmsg("[font-keyboard] cache clear failed \(message)")
+            return (false, message)
+        }
+    }
+
+    /// 恢复原字体：英文、中文、斜体、锁屏、电池、键盘和 CJK 回退
+    /// 有备份的槽位一起恢复；没有备份的槽位不乱写。
     static func restoreAll(mgr: laramgr, primaryTarget: String) -> (ok: Bool, message: String) {
         var result = restore(mgr: mgr, target: primaryTarget)
-        for path in laramgr.pingfangfontpaths {
+        var targets = laramgr.pingfangfontpaths + [
+            laramgr.fontpath, laramgr.italicfontpath,
+            laramgr.lockfontpath, laramgr.batteryfontpath
+        ] + laramgr.keyboardfontpaths + laramgr.cjkfallbackfontpaths
+        targets.removeAll { $0 == primaryTarget }
+        var keyboardRestored = result.ok
+            && laramgr.keyboardfontpaths.contains(primaryTarget)
+        for path in targets {
             let backup = backupURL(for: path)
-            if FileManager.default.fileExists(atPath: backup.path) {
+            let legacy = legacyBackupURL(for: path)
+            if FileManager.default.fileExists(atPath: backup.path)
+                || FileManager.default.fileExists(atPath: legacy.path) {
                 let r = restore(mgr: mgr, target: path)
+                if r.ok, laramgr.keyboardfontpaths.contains(path) {
+                    keyboardRestored = true
+                }
                 if r.ok && !result.ok { result = r }
             }
+        }
+        // 只要键盘槽有备份并参与恢复，就清键盘缓存；
+        // 缓存失败不掩盖恢复结果，但必须把原因告诉用户。
+        if result.ok, keyboardRestored {
+            let cache = clearKeyboardCache()
+            if !cache.ok {
+                result = (true, "\(result.message) 但\(cache.message) 键盘可能暂时还是旧样子，注销或重启后再看。")
+            }
+        }
+        if result.ok {
+            FontGroupStore.shared.clearApplied()
         }
         return result
     }
@@ -179,6 +259,9 @@ enum FontOverwriteSafety {
 
 struct FontLibraryView: View {
     @ObservedObject var mgr: laramgr
+    var goInit: () -> Void = {}
+    @ObservedObject private var catalogStore = FontCatalogStore.shared
+    @ObservedObject private var groupStore = FontGroupStore.shared
     @State private var showimporter = false
     @State private var customfonts: [importedfont] = load()
     @StateObject private var indexStore = FontSourceIndexStore()
@@ -218,94 +301,50 @@ struct FontLibraryView: View {
                 }
 
                 Section {
-                    ForEach(indexStore.sources) { entry in
-                        NavigationLink {
-                            AuthorFontsView(mgr: mgr, entry: entry)
-                        } label: {
-                            FontSourceRow(entry: entry)
-                        }
-                    }
-                    ForEach(indexStore.manualSources) { entry in
-                        NavigationLink {
-                            AuthorFontsView(mgr: mgr, entry: entry)
-                        } label: {
-                            FontSourceRow(entry: entry)
-                        }
-                        .swipeActions {
-                            Button(role: .destructive) {
-                                indexStore.removeManual(entry)
-                            } label: {
-                                Label("移除", systemImage: "trash")
-                            }
-                        }
-                    }
-                    Button {
-                        manualURL = ""
-                        showAddManual = true
+                    NavigationLink {
+                        FontCatalogView(mgr: mgr)
                     } label: {
-                        Label("本地添加作者源", systemImage: "plus.circle")
-                    }
-                } header: {
-                    HStack {
-                        Text("云端作者源")
-                        if indexStore.loading {
-                            ProgressView().scaleEffect(0.8)
-                        }
-                    }
-                } footer: {
-                    if let loadError = indexStore.loadError {
-                        Text(loadError).foregroundColor(.primary.opacity(0.72))
-                    } else {
-                        Text("点进作者源选字体，先点「下载」，字体包下好点「应用整包」注销生效；旧格式字体应用时手机现转。")
-                            .foregroundColor(.primary.opacity(0.72))
-                    }
-                }
-
-                Section {
-                    if packages.isEmpty {
-                        Text("还没有字体包。去云端作者源下载，或在下面本地导入一个字体包 zip。")
-                            .foregroundColor(.primary.opacity(0.72))
-                    }
-                    if let mixed = mixedRestorePackage {
-                        Button {
-                            applyPackage(mixed, mode: .whole)
-                        } label: {
-                            Label("一键恢复同一款（整包应用「\(mixed.name)」）",
-                                  systemImage: "arrow.triangle.2.circlepath")
-                        }
-                        .disabled(applyingPackageKey != nil)
-                    }
-                    ForEach(packages) { package in
-                        packageRow(package)
-                            .swipeActions {
-                                Button(role: .destructive) {
-                                    FontPackageStore.remove(package)
-                                    reloadPackages()
-                                    resultMessage = "已删除「\(package.name)」字体包，当前系统字体不受影响。"
-                                } label: {
-                                    Label("删除字体包", systemImage: "trash")
-                                }
+                        HStack(spacing: 12) {
+                            Image(systemName: "cloud.fill")
+                                .foregroundColor(.blue)
+                                .frame(width: 32, height: 32)
+                                .background(Color.blue.opacity(0.12))
+                                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("字体库")
+                                    .font(.headline)
+                                Text(catalogStore.items.isEmpty
+                                     ? "点进去加载可下载字体 · \(catalogStore.currentLineText)"
+                                     : "\(catalogStore.downloadableCount) 个可下载 · \(catalogStore.currentLineText)")
+                                    .font(.footnote)
+                                    .foregroundColor(.primary.opacity(0.72))
                             }
+                            Spacer()
+                        }
+                        .padding(.vertical, 3)
                     }
-                    Button {
-                        importKind = .package
-                        showimporter = true
+                    NavigationLink {
+                        LocalFontsView(mgr: mgr, goInit: goInit)
                     } label: {
-                        if importingPackage {
-                            HStack(spacing: 6) {
-                                ProgressView().scaleEffect(0.8)
-                                Text("正在解包字体包…")
+                        HStack(spacing: 12) {
+                            Image(systemName: "folder.fill")
+                                .foregroundColor(.green)
+                                .frame(width: 32, height: 32)
+                                .background(Color.green.opacity(0.12))
+                                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("本地字体")
+                                    .font(.headline)
+                                Text(groupStore.groups.isEmpty
+                                     ? "还没有字体组"
+                                     : "\(groupStore.groups.count) 个字体组 · 当前：\(groupStore.currentGroupName ?? "未应用")")
+                                    .font(.footnote)
+                                    .foregroundColor(.primary.opacity(0.72))
                             }
-                        } else {
-                            Label("本地导入字体包（只选一个 .zip）", systemImage: "archivebox")
+                            Spacer()
                         }
+                        .padding(.vertical, 3)
                     }
-                    .disabled(importingPackage)
-                } header: {
-                    Text("字体包 · 中文 / 英文数字自由搭配")
-                } footer: {
-                    Text("\(slotStatusText)。「整包应用」中文英文同一款；也可以只换中文、只换英文数字自由混搭，混搭后点「一键恢复同一款」即可还原。左滑可删除字体包。")
-                        .foregroundColor(.primary.opacity(0.72))
                 }
 
                 Section {
@@ -401,7 +440,7 @@ struct FontLibraryView: View {
                 } header: {
                     Text("本地原始字体（兼容模式）")
                 } footer: {
-                    Text("推荐用上面的字体包 zip。原始字体（.ttf / .otf / .ttc）是兼容模式，应用时手机现转双槽位；「作用范围」只影响这里和恢复原字体。")
+                    Text("推荐用上面的本地字体组。原始字体（.ttf / .otf / .ttc）是兼容模式，应用时手机现转双槽位；「作用范围」只影响这里和恢复原字体。")
                         .foregroundColor(.primary.opacity(0.72))
                 }
 
@@ -423,14 +462,13 @@ struct FontLibraryView: View {
             }
             .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 96) }
             .navigationTitle("字体库")
-            .refreshable {
-                await indexStore.refresh()
-            }
-            .task {
-                await indexStore.refresh()
-            }
             .onAppear {
                 reloadPackages()
+            }
+            .task {
+                if catalogStore.items.isEmpty {
+                    await catalogStore.refresh(autoMeasure: true)
+                }
             }
             .fileImporter(
                 isPresented: $showimporter,
@@ -444,19 +482,6 @@ struct FontLibraryView: View {
                         importfont(importurl)
                     }
                 }
-            }
-            .alert("本地添加作者源", isPresented: $showAddManual) {
-                TextField("sources.json 或 fonts.json 链接", text: $manualURL)
-                    .textInputAutocapitalization(.never)
-                    .keyboardType(.URL)
-                    .autocorrectionDisabled()
-                Button("添加") {
-                    let target = manualURL
-                    Task { resultMessage = await indexStore.addManual(urlString: target) }
-                }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("粘贴作者总配置 sources.json（整批作者一起加）或单个仓库 fonts.json 链接，添加后保存在本地，可左滑删除。")
             }
             .alert("提示", isPresented: Binding(
                 get: { resultMessage != nil },

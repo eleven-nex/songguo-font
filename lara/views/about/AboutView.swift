@@ -9,6 +9,9 @@ import SwiftUI
 struct AboutView: View {
     @EnvironmentObject private var mgr: laramgr
     @State private var showLogs = false
+    @State private var offsetStatus = RemoteProfileUpdater.shared.offsetCacheStatus()
+    @State private var showDeleteOffsetCache = false
+    @State private var offsetMessage: String?
     @ObservedObject private var config = AppConfigStore.shared
 
     private var versionText: String {
@@ -82,6 +85,32 @@ struct AboutView: View {
                 }
 
                 Section {
+                    HStack {
+                        Label("偏移缓存", systemImage: "externaldrive")
+                        Spacer()
+                        Text(offsetStatus.exists
+                             ? (offsetStatus.valid ? "本地已有" : "有问题")
+                             : "本地没有")
+                            .foregroundColor(offsetStatus.exists && !offsetStatus.valid
+                                             ? .orange
+                                             : .primary.opacity(0.72))
+                    }
+                    Text(offsetStatus.detail)
+                        .font(.footnote)
+                        .foregroundColor(.primary.opacity(0.72))
+                    Button(role: .destructive) {
+                        showDeleteOffsetCache = true
+                    } label: {
+                        Label("删除偏移缓存", systemImage: "trash")
+                    }
+                    .disabled(!offsetStatus.exists)
+                } header: {
+                    Text("偏移缓存")
+                } footer: {
+                    Text("只删除偏移缓存，不影响已应用字体和已下载字体。删除后下次一键初始化重新拉云端偏移。")
+                }
+
+                Section {
                     Button {
                         showLogs = true
                     } label: {
@@ -97,6 +126,35 @@ struct AboutView: View {
             .task { await config.fetch() }
             .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 96) }
             .navigationTitle("关于")
+            .onAppear {
+                offsetStatus = RemoteProfileUpdater.shared.offsetCacheStatus()
+            }
+            .confirmationDialog(
+                "删除偏移缓存？",
+                isPresented: $showDeleteOffsetCache,
+                titleVisibility: .visible
+            ) {
+                Button("删除偏移缓存", role: .destructive) {
+                    let ok = RemoteProfileUpdater.shared.deleteOffsetCache()
+                    mgr.profileReady = false
+                    offsetStatus = RemoteProfileUpdater.shared.offsetCacheStatus()
+                    offsetMessage = ok
+                        ? "偏移缓存已删除。下次一键初始化会重新拉云端偏移；已应用和已下载字体不受影响。"
+                        : "偏移缓存删除失败，重启 App 后再试。"
+                    mgr.logmsg("[offset] delete cache from About ok=\(ok)")
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("只删除偏移缓存，不影响已应用字体和已下载字体。删除后下次一键初始化重新拉云端偏移。")
+            }
+            .alert("提示", isPresented: Binding(
+                get: { offsetMessage != nil },
+                set: { if !$0 { offsetMessage = nil } }
+            )) {
+                Button("好", role: .cancel) { offsetMessage = nil }
+            } message: {
+                Text(offsetMessage ?? "")
+            }
             .sheet(isPresented: $showLogs) {
                 LogsView(logger: globallogger)
             }

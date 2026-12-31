@@ -30,6 +30,54 @@ private struct SourcesIndex: Decodable {
     let sources: [FontSourceEntry]
 }
 
+/// 松果自有云端线路。只管自有源，不管用户自定义源。
+enum CloudLine: String, CaseIterable, Identifiable {
+    case primary
+    case github
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .primary: return "线路 1（松果服务器）"
+        case .github: return "线路 2（GitHub 数据仓）"
+        }
+    }
+    var shortTitle: String {
+        switch self {
+        case .primary: return "线路 1"
+        case .github: return "线路 2"
+        }
+    }
+    var indexURL: String {
+        switch self {
+        case .primary: return AppConfig.sourcesIndexURLs[0]
+        case .github: return AppConfig.sourcesIndexURLs[1]
+        }
+    }
+
+    /// 把松果自有地址切到指定线路；自定义源地址原样返回。
+    func rewriteOwnURL(_ urlString: String) -> String {
+        let primary = AppConfig.dataPrimaryBase
+        let github = AppConfig.dataGitHubBase
+        switch self {
+        case .primary:
+            if urlString.hasPrefix(github + "/") {
+                return primary + String(urlString.dropFirst(github.count))
+            }
+        case .github:
+            if urlString.hasPrefix(primary + "/") {
+                return github + String(urlString.dropFirst(primary.count))
+            }
+        }
+        return urlString
+    }
+
+    func isOwnURL(_ urlString: String) -> Bool {
+        urlString.hasPrefix(AppConfig.dataPrimaryBase + "/")
+            || urlString.hasPrefix(AppConfig.dataGitHubBase + "/")
+    }
+}
+
 final class FontSourceIndexStore: ObservableObject {
     @Published var sources: [FontSourceEntry] = FontSourceIndexStore.fallbackSources
     @Published var loading = false
@@ -115,42 +163,62 @@ final class FontSourceIndexStore: ObservableObject {
         saveManual()
     }
 
+    /// 编辑自定义源链接。先验证新链接，失败保留旧源。
     @MainActor
-    func refresh() async {
+    func updateManual(_ entry: FontSourceEntry,
+                      urlString: String) async -> String {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == entry.url { return "链接没有变化。" }
+        let oldSources = manualSources
+        manualSources.removeAll { $0.url == entry.url }
+        let result = await addManual(urlString: trimmed)
+        if result.hasPrefix("已添加") {
+            return result
+        }
+        manualSources = oldSources
+        saveManual()
+        return result
+    }
+
+    /// 只刷新指定自有线路的总配置；自定义源不在这里处理。
+    @MainActor
+    func refresh(line: CloudLine = .primary) async {
         guard !loading else { return }
         loading = true
         defer { loading = false }
-        // 双线路：先咱服务器，拉不到切咱 GitHub 数据仓。
-        var index: SourcesIndex?
-        // 顺序 fallback：只请求线路1，成功就只用线路1的结果；
-        // 线路1不通/解码失败才请求线路2。绝不两条都加载合并。
-        for urlString in AppConfig.sourcesIndexURLs {
-            guard let url = URL(string: urlString) else { continue }
-            var req = URLRequest(url: url)
-            req.timeoutInterval = 10
-            req.cachePolicy = .reloadIgnoringLocalCacheData
-            if let (data, response) = try? await URLSession.shared.data(for: req),
-               let http = response as? HTTPURLResponse, http.statusCode == 200,
-               let decoded = try? JSONDecoder().decode(SourcesIndex.self, from: data) {
-                index = decoded
-                break
-            }
+        guard let url = URL(string: line.indexURL) else {
+            loadError = "云端线路地址不对。"
+            return
         }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 10
+        req.cachePolicy = .reloadIgnoringLocalCacheData
         do {
-            guard let index else {
-                loadError = nil
+            let (data, response) = try await URLSession.shared.data(for: req)
+            guard let http = response as? HTTPURLResponse,
+                  http.statusCode == 200 else {
+                loadError = "\(line.shortTitle)总配置拉取失败，检查网络后重试。"
                 return
             }
+            let index = try JSONDecoder().decode(SourcesIndex.self, from: data)
             guard !index.sources.isEmpty else {
-                loadError = nil
+                loadError = "\(line.shortTitle)暂时没有字体源。"
                 return
             }
-            // 只用成功那条线路返回的列表原样显示，不补预置源、不合并另一条线路，
-            // 否则会出现「松果字体精选+松果字体库」两个重复源。
-            sources = index.sources.filter { !$0.url.contains("rooootdev/larafonts") }
+            sources = index.sources
+                .filter { !$0.url.contains("rooootdev/larafonts") }
+                .map { entry in
+                    FontSourceEntry(
+                        name: entry.name,
+                        author: entry.author,
+                        icon: entry.icon.map { line.rewriteOwnURL($0) },
+                        url: line.rewriteOwnURL(entry.url),
+                        isManual: false
+                    )
+                }
             loadError = nil
         } catch {
-            loadError = nil
+            loadError = "\(line.shortTitle)总配置拉取失败：\(error.localizedDescription)"
         }
     }
 }

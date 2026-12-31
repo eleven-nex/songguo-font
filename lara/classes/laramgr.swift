@@ -155,6 +155,21 @@ final class laramgr: ObservableObject {
         "/System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc",
         "/System/Library/Fonts/LanguageSupport/PingFang.ttc"
     ]
+    // 以下槽位按系统字体文件名接入，实际影响范围仍须实机验证；
+    // 覆写前会先读原文件，读不到就不写并明确报错。
+    static let lockfontpath = "/System/Library/Fonts/Core/ADTNumeric.ttc"
+    static let batteryfontpath = "/System/Library/Fonts/Core/SFUIRounded.ttf"
+    /// 键盘槽公开源码证据为 CoreAddition/Keycaps.ttc（iOS 15/16）；
+    /// 现代系统布局未实机确认，按候选顺序探测可读目标，不乱写。
+    static let keyboardfontpaths = [
+        "/System/Library/Fonts/CoreAddition/Keycaps.ttc",
+        "/System/Library/Fonts/Core/Keycaps.ttc",
+        "/System/Library/Fonts/Cache/Keycaps.ttc"
+    ]
+    static let cjkfallbackfontpaths = [
+        "/System/Library/Fonts/Core/CJKSymbolsFallback.ttc",
+        "/System/Library/Fonts/LanguageSupport/CJKSymbolsFallback.ttc"
+    ]
     init() {}
 
     struct AppInfo {

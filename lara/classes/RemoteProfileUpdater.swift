@@ -448,6 +448,78 @@ final class RemoteProfileUpdater {
         return (false, "no-profile:\(lastErr)")
     }
 
+
+    struct OffsetCacheStatus {
+        let exists: Bool
+        let valid: Bool
+        let detail: String
+        let source: String?
+    }
+
+    func offsetCacheStatus() -> OffsetCacheStatus {
+        let (machine, build, _) = currentIdentity()
+        let paths = cachePaths(machine: machine, build: build)
+        let fm = FileManager.default
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let kernelcache = docs.appendingPathComponent("kernelcache")
+        let profileExists = fm.fileExists(atPath: paths.profile.path)
+        let kernelcacheExists = fm.fileExists(atPath: kernelcache.path)
+        let source = try? String(contentsOf: paths.source, encoding: .utf8)
+        if useOldChain() {
+            return OffsetCacheStatus(
+                exists: kernelcacheExists,
+                valid: kernelcacheExists,
+                detail: kernelcacheExists
+                    ? "本地已有本机偏移缓存，下次初始化直接使用。"
+                    : "本地没有偏移缓存，下次初始化时重新提取。",
+                source: nil
+            )
+        }
+        guard profileExists else {
+            return OffsetCacheStatus(
+                exists: false,
+                valid: false,
+                detail: "本地没有偏移缓存，下次一键初始化会拉云端偏移。",
+                source: nil
+            )
+        }
+        let (valid, error) = verifyCached(machine: machine, build: build)
+        return OffsetCacheStatus(
+            exists: true,
+            valid: valid,
+            detail: valid
+                ? "本地偏移缓存可用，下次初始化直接使用，不联网。"
+                : "本地偏移缓存有问题：\(error)。可删除后重新拉云端。",
+            source: source
+        )
+    }
+
+    @discardableResult
+    func deleteOffsetCache() -> Bool {
+        fetchLock.lock()
+        defer { fetchLock.unlock() }
+        let (machine, build, _) = currentIdentity()
+        let paths = cachePaths(machine: machine, build: build)
+        let fm = FileManager.default
+        var ok = true
+        for url in [paths.profile, paths.etag, paths.source,
+                    paths.meta, paths.negative] {
+            if fm.fileExists(atPath: url.path) {
+                do { try fm.removeItem(at: url) } catch { ok = false }
+            }
+        }
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let kernelcache = docs.appendingPathComponent("kernelcache")
+        if fm.fileExists(atPath: kernelcache.path) {
+            do { try fm.removeItem(at: kernelcache) } catch { ok = false }
+        }
+        startupCompleted = false
+        startupResultValue = false
+        print("[remote] offset cache deleted ok=\(ok ? 1 : 0)")
+        fflush(stdout)
+        return ok
+    }
+
     func ensureProfileForStartup() -> Bool {
         // iOS 27 以下走旧链本机算偏移，云端 profile 只给 27 用，别拉。
         guard !useOldChain() else { return false }
@@ -477,58 +549,23 @@ final class RemoteProfileUpdater {
         purgeStaleCacheArtifacts(appTag: appTag)
         let (cok, cerr) = verifyCached(machine: machine, build: build)
 
+        // 本地有可用缓存就直接用，不因 TTL 到期联网刷新。
         if cok {
-            let meta = readMeta(paths.meta)
-            if let meta, meta.appTag == appTag, !meta.expired(now: now) {
-                let remain = max(0, meta.fetchedAt + meta.ttl - now)
-                print("[remote] startup cache valid machine=\(machine) build=\(build) ttl_remaining=\(Int(remain))s network_requests=\(requestCount() - startReq)")
-                fflush(stdout)
-                return true
-            }
-            var staleReason = "no-meta"
-            var forceUnconditional = false
-            if let meta {
-                if meta.appTag != appTag {
-                    staleReason = "app-version-changed"
-                    forceUnconditional = true
-                } else if meta.expired(now: now) {
-                    staleReason = "ttl-expired"
-                }
-            } else {
-                // Legacy/partial cache (e.g. upgrade from v1.0.25) has no meta:
-                // reset ETag/meta and make one unconditional request.
-                forceUnconditional = true
-            }
-            if CommandLine.arguments.contains("-profilenetoffline") {
-                print("[remote] startup offline cache fallback machine=\(machine) build=\(build) reason=\(staleReason) network_requests=\(requestCount() - startReq)")
-                fflush(stdout)
-                return true
-            }
-            // App version/build/cache-format change invalidates ETag/source/meta
-            // so the next online launch performs one unconditional profile
-            // request. The valid signed cached profile stays as offline fallback.
-            if forceUnconditional {
-                try? FileManager.default.removeItem(at: paths.etag)
-                try? FileManager.default.removeItem(at: paths.meta)
-                try? FileManager.default.removeItem(at: paths.source)
-                try? FileManager.default.removeItem(at: paths.negative)
-            }
-            print("[remote] startup cache stale machine=\(machine) build=\(build) reason=\(staleReason); fetching profile")
-            fflush(stdout)
-            let r = runUpdate(mode: "startup", timeout: 10, forceUnconditional: forceUnconditional)
-            let delta = requestCount() - startReq
-            if r.ok {
-                print("[remote] startup fetch result=1 status=\(r.status) network_requests=\(delta)")
-                fflush(stdout)
-                return true
-            }
-            print("[remote] startup fetch failed status=\(r.status); using valid cached profile (network_requests=\(delta))")
+            print("[remote] startup local cache hit machine=\(machine) build=\(build) network_requests=\(requestCount() - startReq)")
             fflush(stdout)
             return true
         }
 
+        // 本地有缓存但损坏/不匹配：不偷删、不自动拉云端，
+        // 交给初始化页弹窗让用户决定是否重新拉取。
+        if FileManager.default.fileExists(atPath: paths.profile.path) {
+            print("[remote] startup local cache invalid machine=\(machine) build=\(build) err=\(cerr); waiting user decision")
+            fflush(stdout)
+            return false
+        }
+
         if CommandLine.arguments.contains("-profilenetoffline") {
-            print("[remote] startup offline no valid cache machine=\(machine) build=\(build) network_requests=\(requestCount() - startReq)")
+            print("[remote] startup offline no cache machine=\(machine) build=\(build) network_requests=\(requestCount() - startReq)")
             fflush(stdout)
             return false
         }
@@ -541,20 +578,15 @@ final class RemoteProfileUpdater {
                 fflush(stdout)
                 return false
             }
-            print("[remote] stale negative-cache ignored machine=\(machine) build=\(build) v=\(neg.version) app=\(neg.appTag)")
-            fflush(stdout)
             try? FileManager.default.removeItem(at: paths.negative)
         }
 
-        print("[remote] startup no valid cache machine=\(machine) build=\(build) err=\(cerr); fetching profile")
+        print("[remote] startup no local cache machine=\(machine) build=\(build) err=\(cerr); fetching cloud profile")
         fflush(stdout)
         let r = runUpdate(mode: "startup", timeout: 10)
         let delta = requestCount() - startReq
         if !r.ok, r.status.hasPrefix("not-found") {
-            let negTTL = negativeTTL()
-            writeMeta(CacheMeta(appTag: appTag, fetchedAt: now, ttl: negTTL, version: Self.cacheMetaVersion), to: paths.negative)
-            print("[remote] negative-cache stored machine=\(machine) build=\(build) ttl=\(Int(negTTL))s")
-            fflush(stdout)
+            writeMeta(CacheMeta(appTag: appTag, fetchedAt: now, ttl: negativeTTL(), version: Self.cacheMetaVersion), to: paths.negative)
         }
         print("[remote] startup fetch result=\(r.ok ? 1 : 0) status=\(r.status) network_requests=\(delta)")
         fflush(stdout)
@@ -564,7 +596,8 @@ final class RemoteProfileUpdater {
     // Manual "Refresh profile" action in Settings. Always performs exactly one
     // profile request (conditional ETag when a cached body+ETag exist), clears
     // the negative cache, and never fetches index/sha256 endpoints.
-    func refreshProfile(completion: @escaping (Bool, String) -> Void) {
+    func refreshProfile(deleteInvalidCacheFirst: Bool = false,
+                        completion: @escaping (Bool, String) -> Void) {
         guard !useOldChain() else {
             completion(false, "old-chain")
             return
@@ -576,7 +609,14 @@ final class RemoteProfileUpdater {
             let paths = self.cachePaths(machine: machine, build: build)
             let appTag = self.currentAppTag()
             try? FileManager.default.removeItem(at: paths.negative)
-            let r = self.runUpdate(mode: "manual", timeout: 15)
+            if deleteInvalidCacheFirst {
+                try? FileManager.default.removeItem(at: paths.profile)
+                try? FileManager.default.removeItem(at: paths.etag)
+                try? FileManager.default.removeItem(at: paths.source)
+                try? FileManager.default.removeItem(at: paths.meta)
+            }
+            let r = self.runUpdate(mode: "manual", timeout: 15,
+                                   forceUnconditional: deleteInvalidCacheFirst)
             let delta = self.requestCount() - startReq
             if !r.ok, r.status.hasPrefix("not-found") {
                 self.writeMeta(CacheMeta(appTag: appTag,
