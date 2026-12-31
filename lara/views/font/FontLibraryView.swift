@@ -334,7 +334,7 @@ struct FontLibraryView: View {
                     }
                 }
             }
-            .contentMargins(.bottom, 96, for: .scrollContent)
+            .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 96) }
             .navigationTitle("字体库")
             .refreshable {
                 await indexStore.refresh()

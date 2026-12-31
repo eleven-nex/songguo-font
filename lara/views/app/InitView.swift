@@ -105,7 +105,7 @@ struct InitView: View {
                     }
                 }
             }
-            .contentMargins(.bottom, 96, for: .scrollContent)
+            .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 96) }
             .navigationTitle("初始化")
             .onAppear {
                 if !useOldChain() && !mgr.profileReady && !fetchingProfile { fetchProfile() }

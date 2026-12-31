@@ -89,7 +89,7 @@ struct AboutView: View {
                 }
             }
             .task { await config.fetch() }
-            .contentMargins(.bottom, 96, for: .scrollContent)
+            .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 96) }
             .navigationTitle("关于")
             .sheet(isPresented: $showLogs) {
                 LogsView(logger: globallogger)
