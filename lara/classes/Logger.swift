@@ -214,6 +214,7 @@ class Logger: ObservableObject {
             self.lastwasdivider = false
             self.pendingdivider = true
         }
+        appendtofile([message])
     }
     
     func flushdivider() {
@@ -410,6 +411,39 @@ class Logger: ObservableObject {
         // explicit fsync now happens only on background/stop.
         fileLock.lock()
         defer { fileLock.unlock() }
+        // 注销桌面/退后台后 stopcapture 会关句柄；之后 log() 若不重开，
+        // 日志只进内存、注销后内存清空就全没了（v1.5.5 实测）。
+        if logfilehandle == nil, let url = logfileurl {
+            if !FileManager.default.fileExists(atPath: url.path) {
+                FileManager.default.createFile(
+                    atPath: url.path, contents: nil, attributes: [
+                        FileAttributeKey.protectionKey: FileProtectionType.none
+                    ])
+            }
+            logfilehandle = try? FileHandle(forWritingTo: url)
+            try? logfilehandle?.seekToEnd()
+        }
         try? logfilehandle?.write(contentsOf: data)
+    }
+
+    /// 持久化日志文件地址（查看/复制/分享都读它，不读内存）。
+    var persistedLogURL: URL? { logfileurl }
+
+    /// 读持久化日志尾部（注销桌面后仍在）。最多读最后 2MB。
+    func persistedLogText() -> String {
+        guard let url = logfileurl,
+              let handle = try? FileHandle(forReadingFrom: url) else {
+            return logs.joined(separator: "\n")
+        }
+        defer { try? handle.close() }
+        let size = (try? handle.seekToEnd()) ?? 0
+        let limit: UInt64 = 2_000_000
+        if size > limit { try? handle.seek(toOffset: size - limit) }
+        let data = (try? handle.readToEnd()) ?? Data()
+        var text = String(data: data, encoding: .utf8) ?? ""
+        if size > limit, let newline = text.firstIndex(of: "\n") {
+            text = String(text[text.index(after: newline)...])
+        }
+        return text.isEmpty ? logs.joined(separator: "\n") : text
     }
 }

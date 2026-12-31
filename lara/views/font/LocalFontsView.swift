@@ -431,13 +431,8 @@ struct LocalFontsView: View {
                         groupID: group.id, category: menuCategory)
                     return
                 }
-                if files.count == 1,
-                   group.selectedFile(in: menuCategory) == nil,
-                   let only = files.first {
-                    store.setSelected(groupID: group.id,
-                                      fileID: only.id,
-                                      selected: true)
-                }
+                // 单文件类别的自动勾选在 store.apply(wholeGroup) 里做，
+                // 与详情勾选应用同一条路径，这里只拦多文件未选。
             }
         }
         if let category {
@@ -460,6 +455,7 @@ struct LocalFontsView: View {
             await Task.yield()
             let outcome = store.apply(groupID: group.id,
                                       category: category,
+                                      wholeGroup: category == nil,
                                       mgr: mgr)
             applying = false
             if outcome.ok, !outcome.shouldPromptRespring {

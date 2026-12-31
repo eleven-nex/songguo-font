@@ -2,67 +2,79 @@
 //  LogsView.swift
 //  lara
 //
-//  Created by lunginspector on 5/3/26.
+//  日志持久化在 Documents/lara.log：注销桌面、重启 App 后仍可查看。
+//  本页读文件不读内存，复制/分享整份文件，清空需确认。
 //
 
 import SwiftUI
 
 struct LogsView: View {
     @ObservedObject var logger: Logger
-    
-    private let nobullshitkey = "loggernobullshit"
-    let logsURL: URL = {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return docs.appendingPathComponent("lara.log")
-    }()
+    @State private var text = ""
+    @State private var showClearConfirm = false
+    @State private var copied = false
+
+    private var logsURL: URL {
+        logger.persistedLogURL
+            ?? FileManager.default.urls(for: .documentDirectory,
+                                        in: .userDomainMask)[0]
+                .appendingPathComponent("lara.log")
+    }
 
     var body: some View {
         NavigationStack {
-            List {
-                if UserDefaults.standard.bool(forKey: nobullshitkey) {
-                    let combined = logger.logs.joined(separator: "\n")
-                    Text(combined)
-                        .font(.system(size: 13, design: .monospaced))
-                        .lineSpacing(1)
-                        .onTapGesture {
-                            UIPasteboard.general.string = combined
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        }
-                } else {
-                    ForEach(Array(logger.logs.enumerated()), id: \.offset) { _, log in
-                        Text(log)
-                            .font(.system(size: 13, design: .monospaced))
-                            .lineSpacing(1)
-                            .onTapGesture {
-                                UIPasteboard.general.string = log
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            }
-                    }
-                }
+            ScrollView {
+                Text(text.isEmpty ? "暂无日志" : text)
+                    .font(.system(size: 12, design: .monospaced))
+                    .lineSpacing(1)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
             }
             .navigationTitle("日志")
             .toolbar {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Button {
+                        reload()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
                     ShareLink(item: logsURL) {
                         Image(systemName: "square.and.arrow.up")
                     }
-
                     Button {
-                        let allLogs = logger.logs.joined(separator: "\n\n")
-                        UIPasteboard.general.string = allLogs
+                        UIPasteboard.general.string = logger.persistedLogText()
+                        copied = true
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     } label: {
-                        Image(systemName: "doc.on.doc")
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
                     }
-                    
                     Button {
-                        globallogger.clear()
+                        showClearConfirm = true
                     } label: {
                         Image(systemName: "trash")
                     }
                     .foregroundColor(.red)
                 }
             }
+            .confirmationDialog("清空全部日志？",
+                                isPresented: $showClearConfirm,
+                                titleVisibility: .visible) {
+                Button("清空日志", role: .destructive) {
+                    globallogger.clear()
+                    text = ""
+                    copied = false
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("注销桌面后保留的历史日志也会一起删掉。")
+            }
+            .onAppear { reload() }
         }
+    }
+
+    private func reload() {
+        text = logger.persistedLogText()
+        copied = false
     }
 }

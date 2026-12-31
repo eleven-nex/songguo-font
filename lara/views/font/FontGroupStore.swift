@@ -966,10 +966,14 @@ final class FontGroupStore: ObservableObject {
 
     // MARK: - 应用
 
+    /// 列表「应用字体组」与详情勾选应用走同一条路径：
+    /// wholeGroup=true 时每类只有一个文件就自动勾上再整组应用；
+    /// wholeGroup=false 时只应用详情里勾选的。单类应用同理。
     func apply(groupID: String,
                category: FontFileCategory?,
+               wholeGroup: Bool = false,
                mgr: laramgr) -> FontApplyOutcome {
-        guard let group = group(id: groupID) else {
+        guard let existingGroup = group(id: groupID) else {
             return FontApplyOutcome(
                 ok: false, applied: [], untouched: FontFileCategory.menuCategories,
                 skippedReasons: [], message: "字体组不见了，重新导入再试。",
@@ -981,6 +985,26 @@ final class FontGroupStore: ObservableObject {
                 skippedReasons: [], message: "还没初始化，先到「初始化」页一键初始化。",
                 shouldPromptRespring: false)
         }
+
+        if wholeGroup, category == nil,
+           let groupIndex = groups.firstIndex(where: { $0.id == groupID }) {
+            var changed = false
+            for menuCategory in FontFileCategory.menuCategories + [.cjkFallback] {
+                let files = groups[groupIndex].files(in: menuCategory)
+                if files.count == 1,
+                   groups[groupIndex].selectedFile(in: menuCategory) == nil,
+                   let only = files.first,
+                   let fileIndex = groups[groupIndex].files.firstIndex(
+                    where: { $0.id == only.id }) {
+                    groups[groupIndex].files[fileIndex].selected = true
+                    changed = true
+                }
+            }
+            if changed { save() }
+        }
+        let group = group(id: groupID) ?? existingGroup
+        laramgr.shared.logmsg(
+            "[font-group] apply start group=\(group.name) wholeGroup=\(wholeGroup) category=\(category?.rawValue ?? "all") selected=\(group.visibleFiles.filter(\.selected).map { $0.category.rawValue }.joined(separator: ","))")
 
         let categories: [FontFileCategory]
         if let category {
@@ -1005,10 +1029,26 @@ final class FontGroupStore: ObservableObject {
                 skipped.append("\(itemCategory.title)系统槽位没找到，未应用。诊断已记日志，关于页查看日志发回。")
                 continue
             }
-            guard let source = scaledSourceURL(group: group, file: file) else {
+            guard let scaled = scaledSourceURL(group: group, file: file) else {
                 skipped.append("\(file.filename) 大小调整生成失败，未应用。")
                 continue
             }
+            var source = scaled
+            if [.lock, .keyboard, .battery, .italic].contains(itemCategory) {
+                switch skeletonSource(category: itemCategory,
+                                      file: file,
+                                      target: target,
+                                      scaled: scaled,
+                                      mgr: mgr) {
+                case .success(let url):
+                    source = url
+                case .failure(let reason):
+                    skipped.append("\(itemCategory.title)没换上：\(reason)")
+                    continue
+                }
+            }
+            laramgr.shared.logmsg(
+                "[font-group] plan category=\(itemCategory.rawValue) file=\(file.filename) target=\(target) source=\(source.lastPathComponent)")
             plan.append((itemCategory, file, target, source))
         }
 
@@ -1124,6 +1164,74 @@ final class FontGroupStore: ObservableObject {
             skippedReasons: skipped,
             message: message,
             shouldPromptRespring: prompt)
+    }
+
+    private enum SkeletonResult {
+        case success(URL)
+        case failure(String)
+    }
+
+    /// 锁屏/键盘/电池/斜体：用系统原文件骨架（face 名单）+ 选中
+    /// 字体字形生成同名文件，校验过才写。原文件已被旧坏包覆盖时
+    /// 优先用首次覆写前的备份骨架；都没有就拒绝写，不再出问号。
+    private func skeletonSource(category: FontFileCategory,
+                                file: FontGroupFile,
+                                target: String,
+                                scaled: URL,
+                                mgr: laramgr) -> SkeletonResult {
+        guard let sourceData = try? Data(contentsOf: scaled),
+              !sourceData.isEmpty else {
+            return .failure("读不了选中的字体文件。")
+        }
+        let backup = try? Data(contentsOf: FontOverwriteSafety.backupURL(for: target))
+        let current = FontOverwriteSafety.readFile(mgr, target)
+        let candidates = [backup, current].compactMap { $0 }.filter { !$0.isEmpty }
+        guard !candidates.isEmpty else {
+            return .failure("读不了系统原字体，先确认已初始化完成。")
+        }
+        let original: Data
+        if category == .lock {
+            original = candidates.first(where: { FontSkeleton.hasClockFaces($0) })
+                ?? candidates[0]
+        } else {
+            original = candidates[0]
+        }
+        let required: [UniChar]
+        switch category {
+        case .lock, .battery:
+            required = Array("0123456789:".utf16)
+        case .keyboard:
+            required = Array("0123456789abcdefghijklmnopqrstuvwxyz".utf16)
+        default:
+            required = Array("0123456789".utf16)
+        }
+        let result = FontSkeleton.prepare(
+            original: original,
+            source: sourceData,
+            requiredChars: required,
+            requireClockFaces: category == .lock)
+        guard let prepared = result.prepared else {
+            laramgr.shared.logmsg(
+                "[font-skeleton] \(category.rawValue) refuse target=\(target) reason=\(result.reason ?? "unknown") originalFaces=\(FontSkeleton.faceNames(of: original).joined(separator: ","))")
+            return .failure(result.reason ?? "生成系统同名字体失败，未应用。")
+        }
+        if let current, prepared.data.count > current.count {
+            laramgr.shared.logmsg(
+                "[font-skeleton] \(category.rawValue) tooLarge generated=\(prepared.data.count) original=\(current.count) target=\(target)")
+            return .failure("字体文件太大了，换子集处理过的版本。")
+        }
+        let dir = rootDir.appendingPathComponent("Skeleton", isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true)
+        let ext = (target as NSString).pathExtension
+        let url = dir.appendingPathComponent(
+            "\(category.rawValue)-\(file.id).\(ext)")
+        guard (try? prepared.data.write(to: url, options: .atomic)) != nil else {
+            return .failure("生成的字体存不下来，未应用。")
+        }
+        laramgr.shared.logmsg(
+            "[font-skeleton] \(category.rawValue) ok target=\(target) faces=\(prepared.faceNames.joined(separator: ",")) size=\(prepared.data.count)")
+        return .success(url)
     }
 
     private func targetPath(for category: FontFileCategory,
