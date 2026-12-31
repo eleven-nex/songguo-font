@@ -225,6 +225,11 @@ struct AuthorFontsView: View {
                     repofontrow(mgr: mgr, repo: repoData, font: font, repostore: repostore, resultMessage: $resultMessage)
                 }
             }
+            Section {
+                Color.clear.frame(height: 80)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
         }
         .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 96) }
         .navigationTitle(entry.name)

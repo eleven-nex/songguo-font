@@ -87,6 +87,11 @@ struct AboutView: View {
                         Label("查看日志", systemImage: "terminal")
                     }
                 }
+                Section {
+                    Color.clear.frame(height: 80)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
             }
             .task { await config.fetch() }
             .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 96) }

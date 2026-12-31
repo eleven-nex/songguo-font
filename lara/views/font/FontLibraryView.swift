@@ -333,6 +333,11 @@ struct FontLibraryView: View {
                         Label("注销桌面（Respring）", systemImage: "arrow.clockwise")
                     }
                 }
+                Section {
+                    Color.clear.frame(height: 80)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
             }
             .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 96) }
             .navigationTitle("字体库")
