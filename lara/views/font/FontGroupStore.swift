@@ -1295,7 +1295,6 @@ final class FontGroupStore: ObservableObject {
         } else {
             original = candidates[0]
         }
-        let required: [UniChar]
         let required = Array("0123456789:%".utf16)
         let result = FontSkeleton.prepare(
             original: original,
