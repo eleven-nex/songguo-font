@@ -54,28 +54,164 @@ enum FontConverter {
     static func isSpecialPurposeFilename(_ filename: String) -> Bool {
         let exact: Set<String> = [
             "PingFangUI.ttc", "SFUI.ttf", "SFUIItalic.ttf",
-            "ADTNumeric.ttc", "SFUIRounded.ttf", "Keycaps.ttc",
+            "ADTNumeric.ttc", "SFUIRounded.ttf",
+            "SFProRoundedStatusBar.ttf", "Keycaps.ttc",
             "CJKSymbolsFallback.ttc"
         ]
         if exact.contains(filename) { return false }
         let lower = filename.lowercased()
         return ["sfui", "pingfang", "adtnumeric", "cjksymbolsfallback",
-                "sfuimono", "sfuirounded", "keycaps"].contains { lower.contains($0) }
+                "sfuimono", "sfuirounded", "sfprorounded", "keycaps"]
+                .contains { lower.contains($0) }
     }
 
-    /// 从普通字体生成英文数字槽。沿用现有标点、字宽和 trak 修正。
+    /// CFF 结构 OTF（OTTO）：本地生成不了 glyf 中文文件，
+    /// 导入时明确提示，不写坏文件。
+    static func isCFF(_ data: Data) -> Bool {
+        if tag(data, 0) == "OTTO" { return true }
+        guard tag(data, 0) == "ttcf",
+              let faceList = faces(data), let first = faceList.first
+        else { return false }
+        return first.tables["CFF "] != nil && first.tables["glyf"] == nil
+    }
+
+    /// 从普通字体生成英文数字槽。照参考 App 只留拉丁子集
+    /// （字母/数字/标点），文件从几 MB 瘦到几百 KB，
+    /// 电池/状态栏小槽才装得下；中文走 PingFangUI 全量。
     static func makeSFUI(from data: Data) -> Data? {
-        let source = tag(data, 0) == "ttcf" ? extractBestFace(from: data) : data
-        guard let source, tag(source, 0) != "OTTO" else { return nil }
+        let extracted = tag(data, 0) == "ttcf" ? extractBestFace(from: data) : data
+        guard let extracted, tag(extracted, 0) != "OTTO" else { return nil }
+        let source = latinSubset(extracted) ?? extracted
         let rebuilt = rebuildSFUI(source)
         let base = (rebuilt != nil && rebuilt!.count <= source.count) ? rebuilt! : source
         return patchSFUI(base) ?? base
     }
 
+    /// 拉丁子集：保留拉丁/数字/常用标点字形，其余字形清空
+    /// （glyph 编号不变，cmap/hmtx 不动，复合字形组件闭包保留）。
+    static func latinSubset(_ input: Data) -> Data? {
+        guard tag(input, 0) != "ttcf", tag(input, 0) != "OTTO",
+              let face = faces(input)?.first,
+              let glyf = face.tables["glyf"], let loca = face.tables["loca"],
+              let head = face.tables["head"], let maxp = face.tables["maxp"],
+              let cmap = parseCmap(input, face)
+        else { return nil }
+        let numGlyphs = u16(input, maxp.offset + 4)
+        guard numGlyphs > 0 else { return nil }
+        func keepCodepoint(_ cp: Int) -> Bool {
+            (0x20...0x24F).contains(cp) || (0x2000...0x206F).contains(cp)
+                || (0x3000...0x303F).contains(cp)
+                || (0xFF00...0xFF65).contains(cp)
+                || cp == 0x00A0 || cp == 0x2212 || cp == 0x00B7
+        }
+        var keep = Set<Int>([0])
+        for (cp, gid) in cmap where keepCodepoint(cp) && gid < numGlyphs {
+            keep.insert(gid)
+        }
+        let longLoca = i16(input, head.offset + 50) != 0
+        func glyphRange(_ gid: Int) -> (Int, Int)? {
+            let a: Int, b: Int
+            if longLoca {
+                a = u32(input, loca.offset + gid * 4)
+                b = u32(input, loca.offset + (gid + 1) * 4)
+            } else {
+                a = u16(input, loca.offset + gid * 2) * 2
+                b = u16(input, loca.offset + (gid + 1) * 2) * 2
+            }
+            guard b >= a, glyf.offset + b <= input.count else { return nil }
+            return (a, b)
+        }
+        // 复合字形组件闭包：组件被清掉会让字母缺笔画。
+        var queue = Array(keep)
+        while let gid = queue.popLast() {
+            guard let (a, b) = glyphRange(gid), b - a >= 10 else { continue }
+            let start = glyf.offset + a
+            guard i16(input, start) < 0 else { continue }
+            var cursor = start + 10
+            var more = true
+            while more, cursor + 4 <= glyf.offset + b {
+                let flags = u16(input, cursor)
+                let component = u16(input, cursor + 2)
+                if component < numGlyphs, !keep.contains(component) {
+                    keep.insert(component)
+                    queue.append(component)
+                }
+                cursor += 4
+                cursor += (flags & 0x0001) != 0 ? 4 : 2
+                if (flags & 0x0008) != 0 { cursor += 2 }
+                else if (flags & 0x0040) != 0 { cursor += 4 }
+                else if (flags & 0x0080) != 0 { cursor += 8 }
+                more = (flags & 0x0020) != 0
+            }
+        }
+        // 重建 glyf/loca：保留字形原样搬，未保留的清空。
+        var newGlyf = Data()
+        var newLoca = Data(count: (numGlyphs + 1) * 4)
+        for gid in 0..<numGlyphs {
+            putU32(&newLoca, gid * 4, UInt32(newGlyf.count))
+            if keep.contains(gid), let (a, b) = glyphRange(gid), b > a {
+                newGlyf.append(Data(input[(glyf.offset + a)..<(glyf.offset + b)]))
+                while newGlyf.count % 4 != 0 { newGlyf.append(0) }
+            }
+        }
+        putU32(&newLoca, numGlyphs * 4, UInt32(newGlyf.count))
+        guard newGlyf.count < glyf.length else { return nil }
+        // 重组整文件：换 glyf/loca，loca 改长格式，其余表原样。
+        var tables: [(tag: String, data: Data)] = []
+        for (t, info) in face.tables where t != "DSIG" {
+            guard info.offset + info.length <= input.count else { return nil }
+            var d = Data(input[info.offset..<(info.offset + info.length)])
+            if t == "glyf" { d = newGlyf }
+            if t == "loca" { d = newLoca }
+            if t == "head", d.count >= 52 {
+                putU32(&d, 8, 0)
+                putU16(&d, 50, 1)
+            }
+            tables.append((t, d))
+        }
+        tables.sort { $0.tag < $1.tag }
+        var pow2 = 1, entrySelector = 0
+        while pow2 * 2 <= tables.count { pow2 *= 2; entrySelector += 1 }
+        var cursor = 12 + tables.count * 16
+        var offsets: [Int] = []
+        for t in tables {
+            cursor = (cursor + 3) & ~3
+            offsets.append(cursor)
+            cursor += t.data.count
+        }
+        var out = Data(count: cursor)
+        out.replaceSubrange(0..<4, with: Array(input[0..<4]))
+        putU16(&out, 4, tables.count)
+        putU16(&out, 6, pow2 * 16)
+        putU16(&out, 8, entrySelector)
+        putU16(&out, 10, tables.count * 16 - pow2 * 16)
+        var headOffset: Int?
+        for (i, t) in tables.enumerated() {
+            out.replaceSubrange(offsets[i]..<(offsets[i] + t.data.count), with: t.data)
+            let entry = 12 + i * 16
+            out.replaceSubrange(entry..<(entry + 4), with: Array(t.tag.utf8))
+            putU32(&out, entry + 4, checksum(out, offsets[i], t.data.count))
+            putU32(&out, entry + 8, UInt32(offsets[i]))
+            putU32(&out, entry + 12, UInt32(t.data.count))
+            if t.tag == "head" { headOffset = offsets[i] }
+        }
+        if let headOffset {
+            putU32(&out, headOffset + 8,
+                   0xB1B0AFBA &- checksum(out, 0, out.count))
+        }
+        laramgr.shared.logmsg(
+            "[font-conv] 拉丁子集 \(input.count)->\(out.count)字节 保留字形\(keep.count)")
+        return out
+    }
+
     /// 生成锁屏数字 TTC。内部结构沿用来源字体的最佳 face；
     /// 是否只影响锁屏大时钟仍须实机验证。
     static func makeLockTTC(from data: Data) -> Data? {
-        makeSingleFaceTTC(from: data)
+        // 锁屏只用数字/冒号：先拉丁子集瘦身，应用时再按系统
+        // 13 个时钟 face 名单骨架生成。
+        let extracted = tag(data, 0) == "ttcf" ? extractBestFace(from: data) : data
+        guard let extracted else { return nil }
+        return makeSingleFaceTTC(from: latinSubset(extracted) ?? extracted)
     }
 
     /// 生成键盘 Keycaps.ttc。公开证据只确认目标文件名与路径，
@@ -106,7 +242,7 @@ enum FontConverter {
         return out
     }
 
-    /// 生成电池/圆体数字槽。是否只影响电池百分比须实机验证。
+    /// 生成电池/状态栏圆体数字槽（拉丁子集，两个槽共用同一生成）。
     static func makeBatteryFont(from data: Data) -> Data? {
         makeSFUI(from: data)
     }

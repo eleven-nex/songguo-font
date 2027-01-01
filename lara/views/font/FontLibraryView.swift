@@ -219,13 +219,15 @@ enum FontOverwriteSafety {
         }
     }
 
-    /// 恢复原字体：英文、中文、斜体、锁屏、电池、键盘和 CJK 回退
+    /// 恢复原字体：英文、中文、锁屏、双电池（及旧版斜体/键盘/CJK
+    /// 有备份的槽位）一起恢复；没有备份的槽位不乱写。
     /// 有备份的槽位一起恢复；没有备份的槽位不乱写。
     static func restoreAll(mgr: laramgr, primaryTarget: String) -> (ok: Bool, message: String) {
         var result = restore(mgr: mgr, target: primaryTarget)
         var targets = laramgr.pingfangfontpaths + [laramgr.fontpath]
             + laramgr.italicfontpaths + laramgr.lockfontpaths
-            + laramgr.batteryfontpaths + laramgr.keyboardfontpaths
+            + laramgr.batteryfontpaths + laramgr.statusbarfontpaths
+            + laramgr.keyboardfontpaths
             + laramgr.cjkfallbackfontpaths
         var seenTargets = Set<String>()
         targets = targets.filter { seenTargets.insert($0).inserted }
@@ -244,9 +246,10 @@ enum FontOverwriteSafety {
                 if r.ok && !result.ok { result = r }
             }
         }
-        // 只要键盘槽有备份并参与恢复，就清键盘缓存；
+        // 键盘跟英文走：恢复后清键盘缓存（旧键盘槽有备份同理）。
         // 缓存失败不掩盖恢复结果，但必须把原因告诉用户。
-        if result.ok, keyboardRestored {
+        _ = keyboardRestored
+        if result.ok {
             let cache = clearKeyboardCache()
             if !cache.ok {
                 result = (true, "\(result.message) 但\(cache.message) 键盘可能暂时还是旧样子，注销或重启后再看。")
@@ -868,7 +871,12 @@ struct fontrepofont: Decodable, Identifiable {
         case packageURL = "package"
     }
 
-    var isPackage: Bool { packageURL != nil }
+    /// package 字段旧版指向 zip 包，新版指向单个原字体文件；
+    /// 按扩展名区分，单字体走本地生成 5 文件。
+    var isPackage: Bool {
+        guard let packageURL else { return false }
+        return (packageURL as NSString).pathExtension.lowercased() == "zip"
+    }
     /// 下载状态/进度用的唯一键，字体包优先。
     var downloadKey: String { packageURL ?? url ?? name }
 }

@@ -182,9 +182,11 @@ final class laramgr: ObservableObject {
     static let lockfontpaths = [
         "/System/Library/Fonts/Core/ADTNumeric.ttc"
     ] + fontCandidates("ADTNumeric.ttc")
-    static let batteryfontpaths = fontCandidates("SFUIRounded.ttf") + [
+    static let batteryfontpaths = fontCandidates("SFUIRounded.ttf")
+    /// 状态栏电池是独立槽（参考 App 第 5 个文件），独立探测/应用/恢复。
+    static let statusbarfontpaths = [
         "/System/Library/PrivateFrameworks/UIKitCore.framework/SFProRoundedStatusBar.ttf"
-    ]
+    ] + fontCandidates("SFProRoundedStatusBar.ttf")
     static let italicfontpaths = [
         "/System/Library/Fonts/Core/SFUIItalic.ttf"
     ] + fontCandidates("SFUIItalic.ttf")

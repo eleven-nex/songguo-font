@@ -17,6 +17,7 @@ enum FontFileCategory: String, Codable, CaseIterable, Identifiable {
     case italic
     case lock
     case battery
+    case statusBar
     case keyboard
     case cjkFallback
     case other
@@ -30,6 +31,7 @@ enum FontFileCategory: String, Codable, CaseIterable, Identifiable {
         case .italic: return "斜体"
         case .lock: return "锁屏"
         case .battery: return "电池"
+        case .statusBar: return "状态栏电池"
         case .keyboard: return "键盘"
         case .cjkFallback: return "日文 / CJK 符号回退"
         case .other: return "其他"
@@ -43,6 +45,7 @@ enum FontFileCategory: String, Codable, CaseIterable, Identifiable {
         case .italic: return "SFUIItalic.ttf"
         case .lock: return "ADTNumeric.ttc"
         case .battery: return "SFUIRounded.ttf"
+        case .statusBar: return "SFProRoundedStatusBar.ttf"
         case .keyboard: return "Keycaps.ttc"
         case .cjkFallback: return "CJKSymbolsFallback.ttc"
         case .other: return nil
@@ -53,10 +56,16 @@ enum FontFileCategory: String, Codable, CaseIterable, Identifiable {
         allCases.first { $0.systemFilename == filename }
     }
 
-    /// 应用菜单展示的六类；日文随整组应用，不单独出现。
+    /// v1.5.8 照参考 App：只应用中文/英文/锁屏/双电池五文件。
+    /// 键盘跟英文走（应用英文后清键盘缓存）；斜体/键盘/CJK 是
+    /// 旧版文件，保留显示但不再应用。
     static let menuCategories: [FontFileCategory] = [
-        .chinese, .latin, .italic, .lock, .battery, .keyboard
+        .chinese, .latin, .lock, .battery, .statusBar
     ]
+
+    var isLegacy: Bool {
+        self == .keyboard || self == .italic || self == .cjkFallback
+    }
 }
 
 enum FontFileOrigin: String, Codable {
@@ -159,6 +168,7 @@ final class FontGroupStore: ObservableObject {
         groups = loadGroups()
         migrateInstalledPackagesIfNeeded()
         pruneMissingFiles()
+        refreshGeneratedFilesIfNeeded()
     }
 
     // MARK: - 查询
@@ -181,7 +191,7 @@ final class FontGroupStore: ObservableObject {
 
     var currentGroupName: String? {
         // 优先用中文槽判断当前组，其次英文槽。
-        for category in [FontFileCategory.chinese, .latin, .lock, .battery, .keyboard, .italic] {
+        for category in FontFileCategory.menuCategories {
             if let value = applied[category.rawValue],
                let groupID = value.split(separator: "|").first,
                let group = group(id: String(groupID)) {
@@ -206,7 +216,7 @@ final class FontGroupStore: ObservableObject {
                 .appendingPathComponent(previewStoredName)
             if FileManager.default.fileExists(atPath: url.path) { return url }
         }
-        for category in [FontFileCategory.chinese, .latin, .lock, .battery, .keyboard, .italic] {
+        for category in FontFileCategory.menuCategories {
             if let file = group.selectedFile(in: category)
                 ?? group.files(in: category).first {
                 return fileURL(group: group, file: file)
@@ -278,7 +288,10 @@ final class FontGroupStore: ObservableObject {
         guard let groupIndex = groups.firstIndex(where: { $0.id == groupID }),
               let fileIndex = groups[groupIndex].files.firstIndex(where: { $0.id == fileID })
         else { return }
-        let category = groups[groupIndex].files[fileIndex].category
+        let file = groups[groupIndex].files[fileIndex]
+        // 旧版键盘/斜体/CJK 只保留显示，不再勾选应用。
+        if file.category.isLegacy { return }
+        let category = file.category
         if selected, category != .other {
             for index in groups[groupIndex].files.indices
             where groups[groupIndex].files[index].category == category {
@@ -286,6 +299,25 @@ final class FontGroupStore: ObservableObject {
             }
         }
         groups[groupIndex].files[fileIndex].selected = selected
+        // 双电池同勾同取消：勾电池自动勾同来源状态栏电池，反之亦然。
+        if category == .battery || category == .statusBar {
+            let pair: FontFileCategory = category == .battery ? .statusBar : .battery
+            let pairFiles = groups[groupIndex].files.indices.filter {
+                groups[groupIndex].files[$0].category == pair
+            }
+            if selected {
+                let match = pairFiles.first {
+                    groups[groupIndex].files[$0].sourceName == file.sourceName
+                } ?? pairFiles.first
+                for index in pairFiles {
+                    groups[groupIndex].files[index].selected = index == match
+                }
+            } else {
+                for index in pairFiles {
+                    groups[groupIndex].files[index].selected = false
+                }
+            }
+        }
         save()
     }
 
@@ -484,10 +516,20 @@ final class FontGroupStore: ObservableObject {
         } else {
             destination = .newGroup(name: displayName)
         }
+        let isNewGroup: Bool
+        if case .newGroup = destination { isNewGroup = true } else { isNewGroup = false }
         let group = try await importItems(
             [FontImportItem(filename: filename, data: data)],
             destination: destination,
             replaceConflicts: true)
+        // 单字体本地生成 5 文件：中文没生成出来就是失败（如 CFF OTF
+        // 转不了），明确报错，不把坏文件当已下载。
+        guard group.selectedFile(in: .chinese) != nil else {
+            let reason = group.visibleFiles.first { $0.category == .other }?.note
+                ?? "这个字体生成不了中文文件，未导入。"
+            if isNewGroup { delete(groupID: group.id) }
+            throw FontPackageError(message: reason)
+        }
         guard let index = groups.firstIndex(where: { $0.id == group.id }) else {
             return group
         }
@@ -635,7 +677,14 @@ final class FontGroupStore: ObservableObject {
             if FontConverter.isSpecialPurposeFilename(item.filename) {
                 result.append(otherFile(
                     item,
-                    reason: "这是特殊用途成品，但文件名不是系统字体名，未找到匹配的系统字体路径。改成 SFUI.ttf、SFUIItalic.ttf、ADTNumeric.ttc、Keycaps.ttc 等系统字体文件名后再导入。"))
+                    reason: "这是特殊用途成品，但文件名不是系统字体名，未找到匹配的系统字体路径。改成 SFUI.ttf、ADTNumeric.ttc、SFUIRounded.ttf、SFProRoundedStatusBar.ttf 等系统字体文件名后再导入。"))
+                continue
+            }
+
+            if FontConverter.isCFF(item.data) {
+                result.append(otherFile(
+                    item,
+                    reason: "这是 CFF 结构的 OTF 字体，本地转不了中文文件，未导入。换 TTF 版或处理好的字体包再试。"))
                 continue
             }
 
@@ -649,7 +698,7 @@ final class FontGroupStore: ObservableObject {
                         sourceName: item.filename,
                         note: "由普通中文字体转换。"
                     ))
-                    // 同一来源同时生成英文槽；锁屏、电池和键盘在 install
+                    // 同一来源同时生成英文槽；锁屏、双电池在 install
                     // 阶段按组内缺项补齐，避免覆盖手动成品。
                     if let latin = FontConverter.makeSFUI(from: item.data) {
                         result.append(ProcessedFontFile(
@@ -664,7 +713,7 @@ final class FontGroupStore: ObservableObject {
                 } else {
                     result.append(otherFile(
                         item,
-                        reason: "有中文覆盖，但转换失败；可能是 CFF/OTF 结构暂不支持，未找到可用的系统字体路径。"))
+                        reason: "有中文覆盖，但转换失败，未找到可用的系统字体路径。换处理好的字体文件再试。"))
                 }
                 continue
             }
@@ -699,10 +748,10 @@ final class FontGroupStore: ObservableObject {
             return "这是老系统锁屏字体 SFUISoft.ttc，与松果现在的锁屏槽 ADTNumeric.ttc 不是一回事，暂不支持，不能改名冒充新锁屏。"
         }
         if filename == "KeycapsPad.ttc" {
-            return "这是 iPad 键盘字体 KeycapsPad.ttc；松果本轮只接 iPhone 键盘槽 Keycaps.ttc，暂不支持 iPad 键盘槽。"
+            return "这是 iPad 键盘字体 KeycapsPad.ttc；键盘跟英文走，不再单独换键盘文件，未应用。"
         }
         if filename == "PhoneKeyCaps.ttf" || filename == "PhonepadTwo.ttf" {
-            return "这是老系统电话键盘字体 \(filename)；松果本轮只接 Keycaps.ttc 键盘槽，暂不支持电话键盘槽。"
+            return "这是老系统电话键盘字体 \(filename)；键盘跟英文走，不再单独换键盘文件，未应用。"
         }
         if lower.contains("applecoloremoji") || lower.contains("applecoreemoji") {
             return "这是 Emoji 表情字体 \(filename)；松果暂不支持 Emoji 槽，不会应用，避免表情显示异常。"
@@ -851,9 +900,10 @@ final class FontGroupStore: ObservableObject {
         return groups[groupIndex]
     }
 
-    /// 组里有中文来源、缺英文/锁屏/电池/键盘时自动补齐；
+    /// 组里有中文来源、缺英文/锁屏/双电池时自动补齐（共 5 文件）；
     /// 已有手动成品的类别绝不生成覆盖，旧来源生成文件会更新。
-    private func fillMissingGeneratedFiles(groupIndex: Int) {
+    private func fillMissingGeneratedFiles(groupIndex: Int,
+                                           forceRegenerate: Bool = false) {
         let group = groups[groupIndex]
         guard let chinese = group.selectedFile(in: .chinese)
                 ?? group.files(in: .chinese).first,
@@ -865,15 +915,16 @@ final class FontGroupStore: ObservableObject {
             (.latin, "SFUI.ttf"),
             (.lock, "ADTNumeric.ttc"),
             (.battery, "SFUIRounded.ttf"),
-            (.keyboard, "Keycaps.ttc")
+            (.statusBar, "SFProRoundedStatusBar.ttf")
         ]
         for (category, filename) in categories {
             let existing = groups[groupIndex].files(in: category)
             if existing.contains(where: { $0.origin != .generated }) { continue }
             let stale = existing.filter {
-                $0.origin == .generated && $0.sourceName != sourceName
+                $0.origin == .generated
+                    && (forceRegenerate || $0.sourceName != sourceName)
             }
-            if existing.contains(where: {
+            if !forceRegenerate, existing.contains(where: {
                 $0.origin == .generated && $0.sourceName == sourceName
             }) { continue }
             let data: Data?
@@ -882,10 +933,8 @@ final class FontGroupStore: ObservableObject {
                 data = FontConverter.makeSFUI(from: chineseData)
             case .lock:
                 data = FontConverter.makeLockTTC(from: chineseData)
-            case .battery:
+            case .battery, .statusBar:
                 data = FontConverter.makeBatteryFont(from: chineseData)
-            case .keyboard:
-                data = FontConverter.makeKeyboardTTC(from: chineseData)
             default:
                 data = nil
             }
@@ -915,8 +964,56 @@ final class FontGroupStore: ObservableObject {
         }
     }
 
+    /// v1.5.8 升级：旧组缺状态栏电池、或英文/锁屏/电池还是旧版
+    /// 全量生成文件时，按中文来源重做拉丁子集 5 文件；
+    /// 手动成品不碰，旧键盘/斜体文件保留标旧版。
+    private func refreshGeneratedFilesIfNeeded() {
+        var changed = false
+        for groupIndex in groups.indices {
+            let group = groups[groupIndex]
+            guard group.selectedFile(in: .chinese) != nil
+                    || !group.files(in: .chinese).isEmpty else { continue }
+            let missingStatusBar = group.files(in: .statusBar).isEmpty
+            // 旧版生成文件是全量大文件（>1.5MB），新版拉丁子集
+            // 只有几百 KB；只在还是大文件时重做，避免每次启动重生成。
+            let hasGenerated = group.visibleFiles.contains { file in
+                guard file.origin == .generated,
+                      [.latin, .lock, .battery].contains(file.category)
+                else { return false }
+                let size = (try? FileManager.default.attributesOfItem(
+                    atPath: fileURL(group: group, file: file).path)[.size]
+                    as? NSNumber)?.intValue ?? 0
+                return size > 1_500_000
+            }
+            let legacySelected = group.visibleFiles.contains {
+                $0.category.isLegacy && $0.selected
+            }
+            guard missingStatusBar || hasGenerated || legacySelected
+            else { continue }
+            if missingStatusBar || hasGenerated {
+                fillMissingGeneratedFiles(groupIndex: groupIndex,
+                                          forceRegenerate: true)
+            }
+            normalizeSelection(groupIndex: groupIndex)
+            changed = true
+        }
+        if changed {
+            save()
+            laramgr.shared.logmsg(
+                "[font-group] v1.5.8 refreshed generated files groups=\(groups.count)")
+        }
+    }
+
     private func normalizeSelection(groupIndex: Int) {
-        for category in FontFileCategory.allCases where category != .other {
+        // 旧版文件保留不删，但取消勾选、不再应用。
+        for index in groups[groupIndex].files.indices
+        where groups[groupIndex].files[index].category.isLegacy {
+            groups[groupIndex].files[index].selected = false
+            if groups[groupIndex].files[index].note == nil {
+                groups[groupIndex].files[index].note = "旧版文件，不再应用（键盘跟英文走）。"
+            }
+        }
+        for category in FontFileCategory.menuCategories {
             let indices = groups[groupIndex].files.indices.filter {
                 groups[groupIndex].files[$0].category == category
             }
@@ -989,7 +1086,7 @@ final class FontGroupStore: ObservableObject {
         if wholeGroup, category == nil,
            let groupIndex = groups.firstIndex(where: { $0.id == groupID }) {
             var changed = false
-            for menuCategory in FontFileCategory.menuCategories + [.cjkFallback] {
+            for menuCategory in FontFileCategory.menuCategories {
                 let files = groups[groupIndex].files(in: menuCategory)
                 if files.count == 1,
                    groups[groupIndex].selectedFile(in: menuCategory) == nil,
@@ -1010,7 +1107,7 @@ final class FontGroupStore: ObservableObject {
         if let category {
             categories = [category]
         } else {
-            categories = FontFileCategory.menuCategories + [.cjkFallback]
+            categories = FontFileCategory.menuCategories
         }
 
         var plan: [(category: FontFileCategory, file: FontGroupFile, target: String, source: URL)] = []
@@ -1034,7 +1131,7 @@ final class FontGroupStore: ObservableObject {
                 continue
             }
             var source = scaled
-            if [.lock, .keyboard, .battery, .italic].contains(itemCategory) {
+            if [.lock, .battery, .statusBar].contains(itemCategory) {
                 switch skeletonSource(category: itemCategory,
                                       file: file,
                                       target: target,
@@ -1055,6 +1152,9 @@ final class FontGroupStore: ObservableObject {
         if category == nil {
             for file in group.visibleFiles where file.category == .other {
                 skipped.append("\(file.filename)：\(file.note ?? "未找到匹配的系统字体路径。")")
+            }
+            for file in group.visibleFiles where file.category.isLegacy {
+                skipped.append("\(file.filename)：旧版文件，不再应用（键盘跟英文走）。")
             }
         }
 
@@ -1120,7 +1220,8 @@ final class FontGroupStore: ObservableObject {
         saveApplied()
         objectWillChange.send()
         var keyboardCacheWarning: String?
-        if appliedCategories.contains(.keyboard) {
+        // 键盘跟英文走：应用英文后清键盘缓存。
+        if appliedCategories.contains(.latin) {
             let cache = FontOverwriteSafety.clearKeyboardCache()
             if !cache.ok { keyboardCacheWarning = cache.message }
         }
@@ -1169,7 +1270,7 @@ final class FontGroupStore: ObservableObject {
         case failure(String)
     }
 
-    /// 锁屏/键盘/电池/斜体：用系统原文件骨架（face 名单）+ 选中
+    /// 锁屏/双电池：用系统原文件骨架（face 名单）+ 选中
     /// 字体字形生成同名文件，校验过才写。原文件已被旧坏包覆盖时
     /// 优先用首次覆写前的备份骨架；都没有就拒绝写，不再出问号。
     private func skeletonSource(category: FontFileCategory,
@@ -1195,14 +1296,7 @@ final class FontGroupStore: ObservableObject {
             original = candidates[0]
         }
         let required: [UniChar]
-        switch category {
-        case .lock, .battery:
-            required = Array("0123456789:".utf16)
-        case .keyboard:
-            required = Array("0123456789abcdefghijklmnopqrstuvwxyz".utf16)
-        default:
-            required = Array("0123456789".utf16)
-        }
+        let required = Array("0123456789:%".utf16)
         let result = FontSkeleton.prepare(
             original: original,
             source: sourceData,
@@ -1245,6 +1339,8 @@ final class FontGroupStore: ObservableObject {
             return probeTarget(category, laramgr.lockfontpaths, mgr)
         case .battery:
             return probeTarget(category, laramgr.batteryfontpaths, mgr)
+        case .statusBar:
+            return probeTarget(category, laramgr.statusbarfontpaths, mgr)
         case .keyboard:
             return probeTarget(category, laramgr.keyboardfontpaths, mgr)
         case .cjkFallback:
@@ -1284,6 +1380,10 @@ final class FontGroupStore: ObservableObject {
         case .battery:
             names = [".SFUIRounded-Regular", ".SFUIRounded-Bold",
                      "SFUIRounded-Regular"]
+        case .statusBar:
+            names = [".SFProRoundedStatusBar-Regular",
+                     ".SFProRoundedStatusBar-Bold",
+                     "SFProRoundedStatusBar-Regular"]
         case .italic:
             names = [".SFUI-RegularItalic", ".SFUI-BoldItalic"]
         case .lock:
@@ -1429,7 +1529,7 @@ final class FontGroupStore: ObservableObject {
                     selected: true,
                     scalePercent: 100,
                     sourceName: nil,
-                    note: nil
+                    note: category.isLegacy ? "旧版文件，不再应用（键盘跟英文走）。" : nil
                 ))
             }
             var previewStoredName: String?

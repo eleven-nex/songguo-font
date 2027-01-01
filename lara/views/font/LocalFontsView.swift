@@ -704,7 +704,7 @@ struct FontGroupDetailView: View {
     private var hasSelectedFiles: Bool {
         guard let group else { return false }
         return group.visibleFiles.contains {
-            $0.selected && $0.category != .other
+            $0.selected && FontFileCategory.menuCategories.contains($0.category)
         }
     }
 
@@ -905,7 +905,7 @@ struct FontGroupDetailView: View {
                         .font(.title3)
                 }
                 .buttonStyle(.plain)
-                .disabled(file.category == .other)
+                .disabled(file.category == .other || file.category.isLegacy)
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(file.filename)
@@ -945,7 +945,7 @@ struct FontGroupDetailView: View {
     }
 
     private func toggleSelection(group: FontGroup, file: FontGroupFile) {
-        guard file.category != .other else { return }
+        guard file.category != .other, !file.category.isLegacy else { return }
         if file.selected {
             store.setSelected(groupID: group.id,
                               fileID: file.id,
@@ -998,7 +998,7 @@ struct FontGroupDetailView: View {
             return
         }
         let selectedCount = group.visibleFiles.filter {
-            $0.selected && $0.category != .other
+            $0.selected && FontFileCategory.menuCategories.contains($0.category)
         }.count
         guard selectedCount > 0 else { return }
         applying = true
@@ -1062,7 +1062,7 @@ struct FontGroupPreviewView: View {
                     }
                     if !group.files(in: .cjkFallback).isEmpty {
                         HStack(spacing: 10) {
-                            Text("日文回退")
+                            Text("日文回退（旧版）")
                                 .frame(width: 92, alignment: .leading)
                                 .foregroundColor(.primary.opacity(0.72))
                             Text("あいうえお")
@@ -1106,6 +1106,7 @@ struct FontGroupPreviewView: View {
         case .italic: return "Italic Aa"
         case .lock: return "12:30"
         case .battery: return "88%"
+        case .statusBar: return "88%"
         case .keyboard: return "QWERTY 123"
         case .cjkFallback: return "あいう"
         case .other: return ""

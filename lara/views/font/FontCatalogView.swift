@@ -370,8 +370,8 @@ final class FontCatalogStore: ObservableObject {
             "author": item.author,
             "cloudKey": item.cloudKey,
             "isPackage": item.font.isPackage ? "1" : "0",
-            "filename": URL(string: item.font.url ?? "")?.lastPathComponent
-                ?? (item.font.name + ".ttf"),
+            "filename": URL(string: item.font.packageURL ?? item.font.url ?? "")?
+                .lastPathComponent ?? (item.font.name + ".ttf"),
             "kind": item.kind.rawValue,
             "sourceURL": item.sourceURL,
             "downloadURL": item.font.packageURL ?? item.font.url ?? "",
